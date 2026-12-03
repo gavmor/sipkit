@@ -264,10 +264,7 @@ mod tests {
             .collect();
         let fitted = fit_from_quantiles(&points, 3, MetalogBounds::Unbounded).unwrap();
         for (got, want) in fitted.coefficients().iter().zip(a.iter()) {
-            assert!(
-                close(*got, *want, 1e-6),
-                "coefficient {got}, want {want}"
-            );
+            assert!(close(*got, *want, 1e-6), "coefficient {got}, want {want}");
         }
     }
 
