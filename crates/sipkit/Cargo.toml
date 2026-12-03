@@ -18,3 +18,9 @@ libm = "0.2.16"
 # SHA-256 for the coherence identity digest (#12): an established hash
 # crate, per #15's rule against hand-rolling a hash.
 sha2 = "0.11"
+# 128 bits of system randomness for stored-array coherence ids (#12):
+# an established RNG crate, per the repo's dependency rule. `wasm_js`
+# enables the browser (Web Crypto) backend on wasm32-unknown-unknown.
+# Verified against the published crate: getrandom 0.3.4's features are
+# `std` and `wasm_js` (0.2 called it `js`).
+getrandom = { version = "0.3", features = ["wasm_js"] }

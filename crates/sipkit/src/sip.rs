@@ -36,11 +36,19 @@
 //! * **Stored arrays** (a SLURP constructor taking the arrays together):
 //!   the id is minted fresh by the constructor — one id for the whole set
 //!   ([`Sip::coherent_set`], which rejects an unequal-length member per
-//!   jug#97). It is a *claim by the constructor*, not something sipkit can
-//!   verify from the data: a re-sorted column keeps its id, and the id
-//!   cannot prove row alignment or "same run". The content hash (#15) and
-//!   rank correlation (#16) are the diagnostics for that, not the id.
-//!   Whether a stored id survives save/load is #14's open question.
+//!   jug#97) — from 128 bits of system randomness (`getrandom`, with the
+//!   `wasm_js` feature for the browser backend), hashed with SHA-256 over
+//!   the domain tag and the random bytes. No process id, no counter: the
+//!   id is unique across processes, containers, and runs, so a set loaded
+//!   from a file (#14) cannot collide with a newly minted one by pid or
+//!   counter reuse — a collision would give false coherence, which is the
+//!   failure this id exists to prevent. It is still a *claim by the
+//!   constructor*, not something sipkit can verify from the data: a
+//!   re-sorted column keeps its id, and the id cannot prove row alignment
+//!   or "same run". The content hash (#15) and rank correlation (#16) are
+//!   the diagnostics for that, not the id. Whether a stored id survives
+//!   save/load is #14's question (its acceptance criteria now require
+//!   save, load, and the id is equal).
 //!
 //! The jug stories driving this are gavmor/jug#97 (refuse a stored-array
 //! SLURP with unequal trial counts), #98 (refuse single-SIP edits inside
@@ -51,7 +59,6 @@
 //! beyond the identity read ([`GaussianCopula::correlation`]).
 
 use std::fmt;
-use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
@@ -62,16 +69,16 @@ use crate::metalog::Metalog;
 /// Domain tag for every coherence-identity digest input.
 const DOMAIN: &[u8] = b"sipkit-coherence/v1\0";
 
-/// Counter minting process-unique ids for stored arrays.
-static NEXT_STORED_ID: Mutex<u64> = Mutex::new(0);
-
-fn next_stored_counter() -> u64 {
-    let mut guard = NEXT_STORED_ID
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let n = *guard;
-    *guard = n.wrapping_add(1);
-    n
+/// Canonical bytes for a stored-array identity: domain tag, kind, and
+/// 16 bytes of system randomness. The id is minted, not derived from the
+/// trials — a re-sorted column keeps its id. The random bytes are fixed
+/// length, so no length-prefix is needed for unambiguous concatenation.
+fn canonical_stored_bytes(random: &[u8; 16]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(DOMAIN);
+    b.extend_from_slice(b"stored\0");
+    b.extend_from_slice(random);
+    b
 }
 
 /// Canonical bytes for a virtual SIP's identity: domain tag, kind, HDR
@@ -107,18 +114,6 @@ fn canonical_virtual_bytes(
     b
 }
 
-/// Canonical bytes for a stored-array identity: domain tag, kind, process
-/// id, and a process-unique counter. The id is minted, not derived from
-/// the trials — a re-sorted column keeps its id.
-fn canonical_stored_bytes() -> Vec<u8> {
-    let mut b = Vec::new();
-    b.extend_from_slice(DOMAIN);
-    b.extend_from_slice(b"stored\0");
-    b.extend_from_slice(&std::process::id().to_le_bytes());
-    b.extend_from_slice(&next_stored_counter().to_le_bytes());
-    b
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -147,11 +142,15 @@ impl CoherenceId {
         Self(Sha256::digest(bytes).into())
     }
 
-    /// Fresh process-unique id for a stored array, minted by the
-    /// constructor. A claim, not a derivation: it carries no information
-    /// about the trials themselves.
-    pub fn fresh_stored() -> Self {
-        Self(Sha256::digest(canonical_stored_bytes()).into())
+    /// Fresh id for a stored array, minted by the constructor from 128
+    /// bits of system randomness (`getrandom`; Web Crypto on wasm via
+    /// the `wasm_js` feature). A claim, not a derivation: it carries no
+    /// information about the trials themselves. Fails only if the system
+    /// RNG is unavailable.
+    pub fn fresh_stored() -> Result<Self, SipError> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)?;
+        Ok(Self(Sha256::digest(canonical_stored_bytes(&random)).into()))
     }
 
     /// Raw digest bytes.
@@ -197,6 +196,12 @@ pub enum SipError {
         dim: usize,
         dims: usize,
     },
+    /// `p` is not a percentile in (0, 1).
+    InvalidPercentile {
+        p: f64,
+    },
+    /// The system RNG was unavailable when minting a stored-array id.
+    Random(getrandom::Error),
     Hdr(HdrError),
     Copula(CopulaError),
 }
@@ -215,6 +220,10 @@ impl fmt::Display for SipError {
             Self::DimensionOutOfRange { dim, dims } => {
                 write!(f, "copula has {dims} dimensions, no dimension {dim}")
             }
+            Self::InvalidPercentile { p } => {
+                write!(f, "percentile must be in (0, 1), got {p}")
+            }
+            Self::Random(e) => write!(f, "system randomness unavailable: {e}"),
             Self::Hdr(e) => write!(f, "{e}"),
             Self::Copula(e) => write!(f, "{e}"),
         }
@@ -222,6 +231,12 @@ impl fmt::Display for SipError {
 }
 
 impl std::error::Error for SipError {}
+
+impl From<getrandom::Error> for SipError {
+    fn from(e: getrandom::Error) -> Self {
+        Self::Random(e)
+    }
+}
 
 impl From<HdrError> for SipError {
     fn from(e: HdrError) -> Self {
@@ -238,10 +253,12 @@ impl From<CopulaError> for SipError {
 /// A validated SIP: a non-empty array of finite trials plus the
 /// [`CoherenceId`] of the coherent set it belongs to. Constructible only
 /// through the validated constructors below — there is no way to build a
-/// `Sip` holding NaN, infinity, or zero trials.
+/// `Sip` holding NaN, infinity, or zero trials. The sorted copy is kept
+/// alongside so [`Sip::percentile`] does not clone and sort on every call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sip {
     trials: Vec<f64>,
+    sorted_trials: Vec<f64>,
     coherence: CoherenceId,
 }
 
@@ -255,7 +272,13 @@ impl Sip {
         if let Some((index, &value)) = trials.iter().enumerate().find(|(_, v)| !v.is_finite()) {
             return Err(SipError::NonFinite { index, value });
         }
-        Ok(Self { trials, coherence })
+        let mut sorted_trials = trials.clone();
+        sorted_trials.sort_by(|a, b| a.partial_cmp(b).expect("trials are finite"));
+        Ok(Self {
+            trials,
+            sorted_trials,
+            coherence,
+        })
     }
 
     /// Draw `count` trials of `metalog` with HDR `seeds`, counters
@@ -307,7 +330,7 @@ impl Sip {
             return Err(SipError::Empty);
         }
         let expected = members[0].len();
-        let coherence = CoherenceId::fresh_stored();
+        let coherence = CoherenceId::fresh_stored()?;
         let mut out = Vec::with_capacity(members.len());
         for trials in members {
             if trials.len() != expected {
@@ -337,16 +360,15 @@ impl Sip {
         self.coherence
     }
 
-    /// Empirical percentile by nearest-rank on the sorted trials; NaN
-    /// unless `0 < p < 1`.
-    pub fn percentile(&self, p: f64) -> f64 {
+    /// Empirical percentile by nearest-rank on the sorted trials (cached
+    /// at construction); a typed error unless `0 < p < 1`. The rank math
+    /// is unchanged from the pre-cache version.
+    pub fn percentile(&self, p: f64) -> Result<f64, SipError> {
         if !(p > 0.0 && p < 1.0) {
-            return f64::NAN;
+            return Err(SipError::InvalidPercentile { p });
         }
-        let mut sorted = self.trials.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).expect("trials are finite"));
-        let rank = (p * sorted.len() as f64).ceil() as usize;
-        sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
+        let rank = (p * self.sorted_trials.len() as f64).ceil() as usize;
+        Ok(self.sorted_trials[rank.saturating_sub(1).min(self.sorted_trials.len() - 1)])
     }
 }
 
@@ -371,7 +393,7 @@ mod tests {
 
     #[test]
     fn new_accepts_finite_trials() {
-        let id = CoherenceId::fresh_stored();
+        let id = CoherenceId::fresh_stored().unwrap();
         let sip = Sip::new(vec![1.0, -2.5, 3.0], id).unwrap();
         assert_eq!(sip.trial_count(), 3);
         assert_eq!(sip.trials(), &[1.0, -2.5, 3.0]);
@@ -381,7 +403,7 @@ mod tests {
     #[test]
     fn new_rejects_nan() {
         // NaN != NaN, so match the variant instead of asserting equality.
-        let err = Sip::new(vec![1.0, f64::NAN], CoherenceId::fresh_stored()).unwrap_err();
+        let err = Sip::new(vec![1.0, f64::NAN], CoherenceId::fresh_stored().unwrap()).unwrap_err();
         assert!(
             matches!(err, SipError::NonFinite { index: 1, value } if value.is_nan()),
             "got {err:?}"
@@ -391,14 +413,14 @@ mod tests {
     #[test]
     fn new_rejects_infinite() {
         for value in [f64::INFINITY, f64::NEG_INFINITY] {
-            let err = Sip::new(vec![value], CoherenceId::fresh_stored()).unwrap_err();
+            let err = Sip::new(vec![value], CoherenceId::fresh_stored().unwrap()).unwrap_err();
             assert_eq!(err, SipError::NonFinite { index: 0, value });
         }
     }
 
     #[test]
     fn new_rejects_empty() {
-        let err = Sip::new(vec![], CoherenceId::fresh_stored()).unwrap_err();
+        let err = Sip::new(vec![], CoherenceId::fresh_stored().unwrap()).unwrap_err();
         assert_eq!(err, SipError::Empty);
     }
 
@@ -416,7 +438,7 @@ mod tests {
         let sip = Sip::draw(&m, &seeds(1956), 1, 10_000).unwrap();
         assert_eq!(sip.trial_count(), 10_000);
         for p in [0.10, 0.90] {
-            let got = sip.percentile(p);
+            let got = sip.percentile(p).unwrap();
             let want = m.quantile(p);
             assert!(
                 (got - want).abs() < 0.15,
@@ -438,7 +460,7 @@ mod tests {
             let sip = Sip::draw_copula(&copula, dim, &seeds(1956), 1, 10_000).unwrap();
             for p in [0.10, 0.90] {
                 assert!(
-                    (sip.percentile(p) - m.quantile(p)).abs() < 0.15,
+                    (sip.percentile(p).unwrap() - m.quantile(p)).abs() < 0.15,
                     "dim {dim} P{} off",
                     (p * 100.0) as u32
                 );
@@ -547,7 +569,7 @@ mod tests {
     /// diagnostics for reordering, not the id.
     #[test]
     fn resorted_column_keeps_id() {
-        let id = CoherenceId::fresh_stored();
+        let id = CoherenceId::fresh_stored().unwrap();
         let original = Sip::new(vec![3.0, 1.0, 2.0], id).unwrap();
         let resorted = Sip::new(vec![1.0, 2.0, 3.0], id).unwrap();
         assert_eq!(original.coherence(), resorted.coherence());
@@ -555,7 +577,10 @@ mod tests {
 
     #[test]
     fn fresh_stored_ids_are_unique() {
-        assert_ne!(CoherenceId::fresh_stored(), CoherenceId::fresh_stored());
+        assert_ne!(
+            CoherenceId::fresh_stored().unwrap(),
+            CoherenceId::fresh_stored().unwrap()
+        );
     }
 
     #[test]
@@ -567,12 +592,27 @@ mod tests {
 
     #[test]
     fn percentile_nearest_rank() {
-        let sip = Sip::new(vec![5.0, 1.0, 3.0, 2.0, 4.0], CoherenceId::fresh_stored()).unwrap();
-        assert_eq!(sip.percentile(0.10), 1.0);
-        assert_eq!(sip.percentile(0.50), 3.0);
-        assert_eq!(sip.percentile(0.90), 5.0);
-        assert!(sip.percentile(0.0).is_nan());
-        assert!(sip.percentile(1.0).is_nan());
+        let sip = Sip::new(
+            vec![5.0, 1.0, 3.0, 2.0, 4.0],
+            CoherenceId::fresh_stored().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sip.percentile(0.10).unwrap(), 1.0);
+        assert_eq!(sip.percentile(0.50).unwrap(), 3.0);
+        assert_eq!(sip.percentile(0.90).unwrap(), 5.0);
+        // Out-of-range p is a typed error, not NaN.
+        assert_eq!(
+            sip.percentile(0.0).unwrap_err(),
+            SipError::InvalidPercentile { p: 0.0 }
+        );
+        assert_eq!(
+            sip.percentile(1.0).unwrap_err(),
+            SipError::InvalidPercentile { p: 1.0 }
+        );
+        assert!(matches!(
+            sip.percentile(f64::NAN).unwrap_err(),
+            SipError::InvalidPercentile { p } if p.is_nan()
+        ));
     }
 
     #[test]
