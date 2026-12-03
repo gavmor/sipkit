@@ -19,9 +19,10 @@
 //!   `Up` rounds away from zero; `Down` rounds toward zero (`trunc`).
 
 use sipkit::copula::{cholesky_flat, correlated_uniforms};
+use sipkit::fit::fit_from_quantiles;
 use sipkit::hdr::{HdrSeeds, MAX_SEED, hdr_fill, hdr_uniform};
 use sipkit::lookup::eval_discrete_lookup;
-use sipkit::metalog::{Metalog, MetalogBounds};
+use sipkit::metalog::{MAX_TERMS, Metalog, MetalogBounds};
 use wasm_bindgen::prelude::*;
 
 /// Rounding modes defined by the SIPmath 3.1 specification (Canonical Lib 08).
@@ -295,6 +296,39 @@ pub fn metalog_batch(
         out.push(apply_rounding(q, rounding));
     }
     Ok(out)
+}
+
+/// Fits a Metalog to quantile points by linear least squares and returns
+/// its coefficients. `probabilities` / `values` are parallel slices of
+/// `(y, x)` quantile points; `terms` is the term count (2..=16).
+/// `lower_bound` selects the `Lower(b)` fit (log transform — pass
+/// `Some(0.0)` for non-negative quantities) or `None` for the unbounded
+/// fit. Returns only the coefficients: pair them with the same bound in
+/// `metalogBatch` / `hdrMetalogBatch`.
+#[wasm_bindgen(js_name = "fitMetalogFromQuantiles")]
+pub fn fit_metalog_from_quantiles(
+    probabilities: &[f64],
+    values: &[f64],
+    terms: f64,
+    lower_bound: Option<f64>,
+) -> Result<Vec<f64>, JsValue> {
+    if probabilities.len() != values.len() {
+        return Err(JsValue::from_str(
+            "probabilities and values must have equal length",
+        ));
+    }
+    let terms = int_arg("terms", terms, MAX_TERMS as u32)? as usize;
+    let bounds = match lower_bound {
+        Some(b) => MetalogBounds::Lower(b),
+        None => MetalogBounds::Unbounded,
+    };
+    let points: Vec<(f64, f64)> = probabilities
+        .iter()
+        .zip(values.iter())
+        .map(|(&y, &x)| (y, x))
+        .collect();
+    let fitted = fit_from_quantiles(&points, terms, bounds).map_err(js_err)?;
+    Ok(fitted.coefficients().to_vec())
 }
 
 /// Fused HDR 2.0 -> Metalog batch evaluation.

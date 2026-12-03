@@ -63,6 +63,13 @@ export interface SipkitWasmKernel {
     rounding: WasmRoundingCode
   ): Float64Array;
 
+  fitMetalogFromQuantiles(
+    probabilities: Float64Array,
+    values: Float64Array,
+    terms: number,
+    lowerBound: number | undefined
+  ): Float64Array;
+
   hdrMetalogBatch(
     startCounter: number,
     count: number,
