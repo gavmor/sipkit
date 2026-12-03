@@ -6,3 +6,4 @@ pub mod hdr;
 pub mod lookup;
 pub mod metalog;
 pub mod normal;
+pub mod sip;

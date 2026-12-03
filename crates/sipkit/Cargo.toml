@@ -15,3 +15,6 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [dependencies]
 distrs = "0.2.3"
 libm = "0.2.16"
+# SHA-256 for the coherence identity digest (#12): an established hash
+# crate, per #15's rule against hand-rolling a hash.
+sha2 = "0.11"
