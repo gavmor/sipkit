@@ -127,24 +127,46 @@ impl Metalog {
     /// `M(y) = Σ a_j g_j(y)` with powers of `d = y − ½` built incrementally.
     #[inline]
     fn basis_sum(&self, y: f64) -> f64 {
-        let a = &self.a;
-        let logit = y.ln() - (-y).ln_1p();
-        let d = y - 0.5;
-        let mut m = a[0] + a[1] * logit;
-        if let Some(&a3) = a.get(2) {
-            m += a3 * d * logit;
+        let mut g = [0.0; MAX_TERMS];
+        basis_row(y, &mut g[..self.a.len()]);
+        self.a.iter().zip(g.iter()).map(|(a, g)| a * g).sum()
+    }
+}
+
+/// Keelin metalog basis functions `g_j(y)` for `j = 1..=out.len()`, the same
+/// basis [`Metalog::quantile`] is linear in:
+///
+/// `g_1 = 1`, `g_2 = logit(y)`, `g_3 = (y−½)·logit(y)`, `g_4 = y−½`,
+/// then alternating powers and power-times-logit terms:
+/// `g_5 = (y−½)²`, `g_6 = (y−½)²·logit(y)`, `g_7 = (y−½)³`,
+/// `g_8 = (y−½)³·logit(y)`, …
+///
+/// Fills `out[0..k]`; `out` may be longer than needed. No validation of `y`
+/// is done here — callers fitting or evaluating quantiles validate `0 < y < 1`.
+pub fn basis_row(y: f64, out: &mut [f64]) {
+    let logit = y.ln() - (-y).ln_1p();
+    let d = y - 0.5;
+    if out.is_empty() {
+        return;
+    }
+    out[0] = 1.0;
+    if out.len() > 1 {
+        out[1] = logit;
+    }
+    if out.len() > 2 {
+        out[2] = d * logit;
+    }
+    if out.len() > 3 {
+        out[3] = d;
+    }
+    let mut power = d;
+    let mut j = 4;
+    while j < out.len() {
+        power *= d;
+        out[j] = power;
+        if j + 1 < out.len() {
+            out[j + 1] = power * logit;
         }
-        if let Some(&a4) = a.get(3) {
-            m += a4 * d;
-        }
-        let mut power = d;
-        for pair in a.get(4..).unwrap_or_default().chunks(2) {
-            power *= d;
-            m += pair[0] * power;
-            if let Some(&even) = pair.get(1) {
-                m += even * power * logit;
-            }
-        }
-        m
+        j += 2;
     }
 }

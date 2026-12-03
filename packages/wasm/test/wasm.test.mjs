@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  fitMetalogFromQuantiles,
   hdrBatch,
   hdrLookupBatch,
   hdrMetalogBatch,
@@ -66,6 +67,47 @@ test('metalogBatch rejects invalid input', () => {
   assert.throws(() => metalogBatch(ys, Float64Array.of(0, 1), 1, 1, 0));
   assert.throws(() =>
     metalogBatch(ys, Float64Array.of(0, 1), Number.POSITIVE_INFINITY, undefined, 0),
+  );
+});
+
+test('fitMetalogFromQuantiles recovers the Ukraine UCDP quantiles', () => {
+  // Lower(0) fit: the fitted distribution is evaluated with the same bound.
+  const ys = Float64Array.of(0.1, 0.5, 0.9);
+  const xs = Float64Array.of(87_321, 94_741, 140_889);
+  const a = fitMetalogFromQuantiles(ys, xs, 3, 0);
+  assert.equal(a.length, 3);
+  const back = metalogBatch(ys, a, 0, undefined, 0);
+  xs.forEach((x, i) => {
+    assert.ok(Math.abs(back[i] - x) <= 0.01 * x, `y=${ys[i]}: got ${back[i]}, want ${x}`);
+  });
+  // Unbounded fit on the same points is a different distribution.
+  const aUnbounded = fitMetalogFromQuantiles(ys, xs, 3, undefined);
+  assert.notDeepEqual([...aUnbounded], [...a]);
+});
+
+test('fitMetalogFromQuantiles rejects bad input', () => {
+  const ys = Float64Array.of(0.1, 0.5, 0.9);
+  const xs = Float64Array.of(87_321, 94_741, 140_889);
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(1, 2), 3, 0));
+  assert.throws(() => fitMetalogFromQuantiles(ys, xs, 1, 0), /terms/);
+  assert.throws(
+    () =>
+      fitMetalogFromQuantiles(
+        Float64Array.of(0.1, 0.5),
+        Float64Array.of(87_321, 94_741),
+        3,
+        0,
+      ),
+    /at least 3 quantile points/,
+  );
+  assert.throws(() =>
+    fitMetalogFromQuantiles(Float64Array.of(0, 0.5, 0.9), xs, 3, 0),
+  );
+  assert.throws(() =>
+    fitMetalogFromQuantiles(ys, Float64Array.of(0, 94_741, 140_889), 3, 0),
+  );
+  assert.throws(() =>
+    fitMetalogFromQuantiles(Float64Array.of(0.5, 0.5, 0.9), xs, 3, 0),
   );
 });
 
