@@ -9,8 +9,8 @@
 //!
 //! The carrier holds a [`CoherenceId`] alongside the trials. Equal trial
 //! count is necessary but not sufficient: two independent 10k-trial SIPs
-//! pass a length check and are still incoherent. Arithmetic (#13) will
-//! require equal length *and* equal `CoherenceId`. Different ids are not
+//! pass a length check and are still incoherent. Arithmetic (#13) requires
+//! equal length *and* equal `CoherenceId`. Different ids are not
 //! an error by themselves — independent SIPs are legitimate; only
 //! arithmetic that assumes coherence refuses.
 //!
@@ -55,8 +55,32 @@
 //! a saved version — needs the identity to tell "same set"), and #102
 //! (warn when a model mixes SIPs from different SLURPs or versions).
 //!
-//! Out of scope here: arithmetic (#13), JSON / save-load (#14), copulas
-//! beyond the identity read ([`GaussianCopula::correlation`]).
+//! ## Arithmetic (#13)
+//!
+//! Element-wise add, subtract, multiply, and divide across aligned SIPs
+//! ([`Sip::add`], [`Sip::sub`], [`Sip::mul`], [`Sip::div`]) — SIPmath
+//! 3.1 §2.1 item 2, coherent SIPs used "like numbers". Every operation
+//! checks, in order: equal trial count, then equal coherence id. Equal id
+//! implies matching trial windows, since the id folds in the first
+//! counter (#12): two draws from the same seeds but different windows
+//! have different ids and are refused as incoherent. There is no
+//! automatic alignment, ever — a mismatch is a typed error
+//! ([`SipError::UnequalLengths`] or [`SipError::Incoherent`]), not a
+//! re-sort or a re-draw.
+//!
+//! The result is a `Sip` with the same trial count carrying the same
+//! coherence id: the operation stays inside one trial set, so the result
+//! *is* that trial set. Division by zero in any trial is a defined
+//! error ([`SipError::DivisionByZero`]), not silent inf/NaN — and an
+//! operation whose result overflows to infinity is refused the same way
+//! the carrier refuses any non-finite trial ([`SipError::NonFinite`]).
+//!
+//! The jug story driving this is gavmor/jug#102 (arithmetic across SIPs
+//! from different coherent sets must be detectable, not silently
+//! allowed).
+//!
+//! Out of scope here: JSON / save-load (#14), copulas beyond the
+//! identity read ([`GaussianCopula::correlation`]).
 
 use std::fmt;
 
@@ -200,6 +224,16 @@ pub enum SipError {
     InvalidPercentile {
         p: f64,
     },
+    /// The two SIPs belong to different coherent sets (`left` vs
+    /// `right` ids). Arithmetic assumes coherence; it never aligns.
+    Incoherent {
+        left: CoherenceId,
+        right: CoherenceId,
+    },
+    /// Trial `index` of the divisor is zero.
+    DivisionByZero {
+        index: usize,
+    },
     /// The system RNG was unavailable when minting a stored-array id.
     Random(getrandom::Error),
     Hdr(HdrError),
@@ -222,6 +256,13 @@ impl fmt::Display for SipError {
             }
             Self::InvalidPercentile { p } => {
                 write!(f, "percentile must be in (0, 1), got {p}")
+            }
+            Self::Incoherent { left, right } => write!(
+                f,
+                "SIPs belong to different coherent sets: {left} vs {right}; no automatic alignment"
+            ),
+            Self::DivisionByZero { index } => {
+                write!(f, "division by zero in trial {index}")
             }
             Self::Random(e) => write!(f, "system randomness unavailable: {e}"),
             Self::Hdr(e) => write!(f, "{e}"),
@@ -369,6 +410,75 @@ impl Sip {
         }
         let rank = (p * self.sorted_trials.len() as f64).ceil() as usize;
         Ok(self.sorted_trials[rank.saturating_sub(1).min(self.sorted_trials.len() - 1)])
+    }
+
+    /// The two checks every arithmetic operation performs, in order:
+    /// equal trial count, then equal coherence id. Length first, so a
+    /// length mismatch is reported even when the ids also differ.
+    fn check_coherent(&self, other: &Self) -> Result<(), SipError> {
+        if self.trials.len() != other.trials.len() {
+            return Err(SipError::UnequalLengths {
+                expected: self.trials.len(),
+                got: other.trials.len(),
+            });
+        }
+        if self.coherence != other.coherence {
+            return Err(SipError::Incoherent {
+                left: self.coherence,
+                right: other.coherence,
+            });
+        }
+        Ok(())
+    }
+
+    /// Element-wise binary operation after the coherence checks. The
+    /// result carries `self`'s coherence id: the operation stays inside
+    /// one trial set, so the result *is* that trial set. A result that
+    /// overflows to infinity is refused with `NonFinite` — the carrier
+    /// cannot hold a non-finite trial.
+    fn binary_op<F>(&self, other: &Self, op: F) -> Result<Self, SipError>
+    where
+        F: Fn(f64, f64) -> f64,
+    {
+        self.check_coherent(other)?;
+        let trials: Vec<f64> = self
+            .trials
+            .iter()
+            .zip(other.trials.iter())
+            .map(|(&a, &b)| op(a, b))
+            .collect();
+        Self::new(trials, self.coherence)
+    }
+
+    /// Element-wise addition across aligned trials. Requires equal trial
+    /// count and equal coherence id; see the module docs.
+    pub fn add(&self, other: &Self) -> Result<Self, SipError> {
+        self.binary_op(other, |a, b| a + b)
+    }
+
+    /// Element-wise subtraction across aligned trials.
+    pub fn sub(&self, other: &Self) -> Result<Self, SipError> {
+        self.binary_op(other, |a, b| a - b)
+    }
+
+    /// Element-wise multiplication across aligned trials.
+    pub fn mul(&self, other: &Self) -> Result<Self, SipError> {
+        self.binary_op(other, |a, b| a * b)
+    }
+
+    /// Element-wise division across aligned trials. A zero divisor in
+    /// any trial is a typed error ([`SipError::DivisionByZero`]), not
+    /// silent inf/NaN.
+    pub fn div(&self, other: &Self) -> Result<Self, SipError> {
+        self.check_coherent(other)?;
+        let mut trials = Vec::with_capacity(self.trials.len());
+        for (index, (&a, &b)) in self.trials.iter().zip(other.trials.iter()).enumerate() {
+            if b == 0.0 {
+                return Err(SipError::DivisionByZero { index });
+            }
+            trials.push(a / b);
+        }
+        Self::new(trials, self.coherence)
     }
 }
 
@@ -620,5 +730,153 @@ mod tests {
         let id = CoherenceId::for_virtual(&seeds(1956), 1, None);
         assert_eq!(id.to_hex().len(), 64);
         assert_eq!(format!("{id}"), id.to_hex());
+    }
+
+    /// Acceptance criteria (#13): the four operations are element-wise,
+    /// and the result keeps the trial count and the coherence id.
+    #[test]
+    fn arithmetic_is_element_wise_and_keeps_id() {
+        let set = Sip::coherent_set(vec![vec![10.0, -4.0, 2.5], vec![2.0, 2.0, 0.5]]).unwrap();
+        let (a, b) = (&set[0], &set[1]);
+        for (result, want) in [
+            (a.add(b).unwrap(), vec![12.0, -2.0, 3.0]),
+            (a.sub(b).unwrap(), vec![8.0, -6.0, 2.0]),
+            (a.mul(b).unwrap(), vec![20.0, -8.0, 1.25]),
+            (a.div(b).unwrap(), vec![5.0, -2.0, 5.0]),
+        ] {
+            assert_eq!(result.trials(), &want);
+            assert_eq!(result.trial_count(), 3);
+            assert_eq!(result.coherence(), a.coherence());
+        }
+    }
+
+    #[test]
+    fn arithmetic_refuses_mismatched_lengths() {
+        let id = CoherenceId::fresh_stored().unwrap();
+        let a = Sip::new(vec![1.0, 2.0, 3.0], id).unwrap();
+        let b = Sip::new(vec![1.0, 2.0], id).unwrap();
+        assert_eq!(
+            a.add(&b).unwrap_err(),
+            SipError::UnequalLengths {
+                expected: 3,
+                got: 2
+            }
+        );
+        // Length is checked first: a length mismatch is reported even
+        // when the ids also differ.
+        let c = Sip::draw(&logistic(), &seeds(1957), 1, 2).unwrap();
+        assert_eq!(
+            a.add(&c).unwrap_err(),
+            SipError::UnequalLengths {
+                expected: 3,
+                got: 2
+            }
+        );
+    }
+
+    /// jug#102: arithmetic across SIPs from different coherent sets must
+    /// be detectable, not silently allowed. All four operations refuse.
+    #[test]
+    fn arithmetic_refuses_incoherent_ids() {
+        let a = Sip::draw(&logistic(), &seeds(1956), 1, 100).unwrap();
+        let b = Sip::draw(&logistic(), &seeds(1957), 1, 100).unwrap();
+        assert_ne!(a.coherence(), b.coherence());
+        for op in [Sip::add, Sip::sub, Sip::mul, Sip::div] {
+            assert_eq!(
+                op(&a, &b).unwrap_err(),
+                SipError::Incoherent {
+                    left: a.coherence(),
+                    right: b.coherence()
+                }
+            );
+        }
+    }
+
+    /// Acceptance criterion (#13): arithmetic requires matching trial
+    /// windows, not just matching seeds. Same seeds and copula, different
+    /// first counter: the ids differ, so the operation is refused.
+    #[test]
+    fn arithmetic_refuses_different_windows() {
+        let copula = GaussianCopula::new(
+            vec![vec![1.0, 0.5], vec![0.5, 1.0]],
+            vec![logistic(), logistic()],
+        )
+        .unwrap();
+        let a = Sip::draw_copula(&copula, 0, &seeds(1956), 1, 100).unwrap();
+        let b = Sip::draw_copula(&copula, 0, &seeds(1956), 10_001, 100).unwrap();
+        assert_ne!(a.coherence(), b.coherence());
+        assert_eq!(
+            a.add(&b).unwrap_err(),
+            SipError::Incoherent {
+                left: a.coherence(),
+                right: b.coherence()
+            }
+        );
+    }
+
+    #[test]
+    fn div_refuses_zero_divisor() {
+        let set = Sip::coherent_set(vec![vec![1.0, 2.0, 3.0], vec![1.0, 0.0, 2.0]]).unwrap();
+        assert_eq!(
+            set[0].div(&set[1]).unwrap_err(),
+            SipError::DivisionByZero { index: 1 }
+        );
+        // -0.0 is zero too.
+        let set = Sip::coherent_set(vec![vec![1.0, 2.0], vec![-0.0, 1.0]]).unwrap();
+        assert_eq!(
+            set[0].div(&set[1]).unwrap_err(),
+            SipError::DivisionByZero { index: 0 }
+        );
+    }
+
+    /// An operation that overflows to infinity is refused with the
+    /// carrier's non-finite error — no SIP can hold an infinite trial.
+    #[test]
+    fn arithmetic_overflow_is_refused() {
+        let set = Sip::coherent_set(vec![vec![1e308, 1.0], vec![1e308, 1.0]]).unwrap();
+        let err = set[0].add(&set[1]).unwrap_err();
+        assert!(
+            matches!(err, SipError::NonFinite { index: 0, value } if value.is_infinite()),
+            "got {err:?}"
+        );
+    }
+
+    /// Acceptance criterion (#13), worked example: per-capita need =
+    /// need / population, per trial, with P10/P50/P90 read from the
+    /// result. Need and population are drawn as the two marginals of one
+    /// copula (rho 0.5) from one seed set and window, so they share a
+    /// coherence id. The draw is seeded, so the test is deterministic.
+    /// Need is in millions (median 20), population in millions
+    /// (median 80), so per-capita P50 sits near 0.25.
+    #[test]
+    fn per_capita_need_acceptance() {
+        let need_m = Metalog::new(vec![20.0f64.ln(), 0.5], MetalogBounds::Lower(0.0)).unwrap();
+        let pop_m = Metalog::new(vec![80.0f64.ln(), 0.3], MetalogBounds::Lower(0.0)).unwrap();
+        let copula =
+            GaussianCopula::new(vec![vec![1.0, 0.5], vec![0.5, 1.0]], vec![need_m, pop_m]).unwrap();
+        let need = Sip::draw_copula(&copula, 0, &seeds(1956), 1, 10_000).unwrap();
+        let population = Sip::draw_copula(&copula, 1, &seeds(1956), 1, 10_000).unwrap();
+        assert_eq!(need.coherence(), population.coherence());
+
+        let per_capita = need.div(&population).unwrap();
+        assert_eq!(per_capita.trial_count(), 10_000);
+        assert_eq!(per_capita.coherence(), need.coherence());
+        // Every trial is exactly the per-trial division.
+        for (i, &got) in per_capita.trials().iter().enumerate() {
+            assert_eq!(got, need.trials()[i] / population.trials()[i], "trial {i}");
+        }
+        let (p10, p50, p90) = (
+            per_capita.percentile(0.10).unwrap(),
+            per_capita.percentile(0.50).unwrap(),
+            per_capita.percentile(0.90).unwrap(),
+        );
+        assert!(
+            p10 > 0.0 && p10 <= p50 && p50 <= p90,
+            "P10 {p10}, P50 {p50}, P90 {p90}"
+        );
+        assert!(
+            (0.15..0.40).contains(&p50),
+            "P50 {p50} outside the expected band near 20/80"
+        );
     }
 }
