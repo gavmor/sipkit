@@ -804,7 +804,7 @@ fn sparse_to_dense(value: &Value, what: &str) -> Result<Vec<Vec<f64>>, SlurpErro
         names.push(c.to_string());
     }
     let n = names.len();
-    let mut dense = vec![vec![f64::NAN; n]; n];
+    let mut dense: Vec<Vec<Option<f64>>> = vec![vec![None; n]; n];
     for (i, e) in as_array(req(o, "matrix", what)?, &format!("{what}.matrix"))?
         .iter()
         .enumerate()
@@ -824,20 +824,24 @@ fn sparse_to_dense(value: &Value, what: &str) -> Result<Vec<Vec<f64>>, SlurpErro
             .iter()
             .position(|x| x == col)
             .ok_or_else(|| malformed(format!("{what}: unknown col \"{col}\"")))?;
-        dense[ri][ci] = value;
-        dense[ci][ri] = value;
+        dense[ri][ci] = Some(value);
+        dense[ci][ri] = Some(value);
     }
+    let mut out = vec![vec![0.0; n]; n];
     for i in 0..n {
         for j in 0..n {
-            if dense[i][j].is_nan() {
-                return Err(malformed(format!(
-                    "{what}: missing matrix entry for ({}, {})",
-                    names[i], names[j]
-                )));
+            match dense[i][j] {
+                Some(v) => out[i][j] = v,
+                None => {
+                    return Err(malformed(format!(
+                        "{what}: missing matrix entry for ({}, {})",
+                        names[i], names[j]
+                    )));
+                }
             }
         }
     }
-    Ok(dense)
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
