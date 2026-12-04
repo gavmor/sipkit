@@ -252,6 +252,11 @@ pub struct SlurpGroup {
 }
 
 impl SlurpGroup {
+    /// The marginal Metalogs of a marginal list, in order.
+    fn metalogs(marginals: &[NamedMetalog]) -> Vec<Metalog> {
+        marginals.iter().map(|m| m.metalog.clone()).collect()
+    }
+
     /// Validate a group: non-empty name and marginals; seeds in range;
     /// `var_id + dims - 1` in range; the correlation (when present) a
     /// valid Gaussian copula for exactly these marginals.
@@ -278,8 +283,7 @@ impl SlurpGroup {
             )));
         }
         if let Some(matrix) = &correlation {
-            let ms: Vec<Metalog> = marginals.iter().map(|m| m.metalog.clone()).collect();
-            GaussianCopula::new(matrix.clone(), ms)?;
+            GaussianCopula::new(matrix.clone(), Self::metalogs(&marginals))?;
         }
         Ok(Self {
             name,
@@ -300,7 +304,7 @@ impl SlurpGroup {
         match &self.correlation {
             None => Ok(None),
             Some(matrix) => {
-                let ms: Vec<Metalog> = self.marginals.iter().map(|m| m.metalog.clone()).collect();
+                let ms = Self::metalogs(&self.marginals);
                 Ok(Some(GaussianCopula::new(matrix.clone(), ms)?))
             }
         }
