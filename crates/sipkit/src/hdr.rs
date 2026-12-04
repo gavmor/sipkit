@@ -47,7 +47,7 @@ fn check(name: &'static str, value: u64) -> Result<(), HdrError> {
     }
 }
 
-fn check_seeds(seeds: &HdrSeeds) -> Result<(), HdrError> {
+pub(crate) fn check_seeds(seeds: &HdrSeeds) -> Result<(), HdrError> {
     check("entity", seeds.entity.into())?;
     check("var_id", seeds.var_id.into())?;
     check("seed3", seeds.seed3.into())?;

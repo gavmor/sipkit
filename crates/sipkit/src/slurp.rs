@@ -91,7 +91,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::copula::{CopulaError, GaussianCopula};
-use crate::hdr::{HdrError, HdrSeeds, MAX_SEED};
+use crate::hdr::{HdrError, HdrSeeds, MAX_SEED, check_seeds as hdr_check_seeds};
 use crate::metalog::{Metalog, MetalogBounds, MetalogError};
 use crate::sip::{CoherenceId, Sip, SipError};
 
@@ -510,20 +510,10 @@ fn check_no_duplicate_seed_sets(groups: &[SlurpGroup]) -> Result<(), SlurpError>
     Ok(())
 }
 
+/// Seed-range validation, shared with the HDR module: the error text
+/// is preserved by mapping hdr's error into the same malformed message.
 fn check_seeds(seeds: &HdrSeeds) -> Result<(), SlurpError> {
-    for (name, value) in [
-        ("entity", seeds.entity),
-        ("var_id", seeds.var_id),
-        ("seed3", seeds.seed3),
-        ("seed4", seeds.seed4),
-    ] {
-        if value > MAX_SEED {
-            return Err(malformed(format!(
-                "HDR {name} = {value} is outside [0, {MAX_SEED}]"
-            )));
-        }
-    }
-    Ok(())
+    hdr_check_seeds(seeds).map_err(|e| malformed(e.to_string()))
 }
 
 /// Draw one group's marginals. Copula groups share one id (same seeds,
