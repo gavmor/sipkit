@@ -158,6 +158,13 @@ impl CoherenceId {
         &self.0
     }
 
+    /// Rebuild from raw digest bytes (e.g. a hex id persisted in a
+    /// bundle). No validation is possible: the bytes are an opaque
+    /// digest, and the id is whatever the constructor claimed.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     /// Lowercase hex of the digest.
     pub fn to_hex(&self) -> String {
         sha256_hex(&self.0)
