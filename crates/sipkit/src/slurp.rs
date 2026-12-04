@@ -1951,58 +1951,74 @@ fn rng_seeds(name: &str, rngs: &HashMap<String, RngDef>) -> Result<HdrSeeds, Slu
     }
 }
 
+/// What a shared-seed-set check can find wrong with a dimension.
+enum SeedSetMismatch {
+    /// No dimensions at all.
+    Empty,
+    /// A dimension differs in entity/seed3/seed4.
+    DifferentSet,
+    /// Dimension `index` has a non-consecutive varId.
+    NonConsecutive { index: usize, got: u32, want: u32 },
+}
+
+/// The one seed set a dimension list shares: same (entity, seed3,
+/// seed4) with consecutive varIds in list order.
+fn shared_seed_set(seeds: &[HdrSeeds]) -> Result<HdrSeeds, SeedSetMismatch> {
+    let Some(first) = seeds.first() else {
+        return Err(SeedSetMismatch::Empty);
+    };
+    for (i, s) in seeds.iter().enumerate() {
+        if s.entity != first.entity || s.seed3 != first.seed3 || s.seed4 != first.seed4 {
+            return Err(SeedSetMismatch::DifferentSet);
+        }
+        if s.var_id != first.var_id + i as u32 {
+            return Err(SeedSetMismatch::NonConsecutive {
+                index: i,
+                got: s.var_id,
+                want: first.var_id + i as u32,
+            });
+        }
+    }
+    Ok(*first)
+}
+
 /// The one seed set a copula's dimensions share: same (entity, seed3,
 /// seed4) with consecutive varIds in rng-list order.
 fn shared_seeds(
     rng_names: &[String],
     rngs: &HashMap<String, RngDef>,
 ) -> Result<HdrSeeds, SlurpError> {
-    let mut first: Option<HdrSeeds> = None;
-    for (i, name) in rng_names.iter().enumerate() {
-        let s = rng_seeds(name, rngs)?;
-        match first {
-            None => first = Some(s),
-            Some(f) => {
-                if s.entity != f.entity || s.seed3 != f.seed3 || s.seed4 != f.seed4 {
-                    return Err(malformed(
-                        "copula dimensions do not share one seed set \
-                         (entity/seed3/seed4 differ)",
-                    ));
-                }
-                if s.var_id != f.var_id + i as u32 {
-                    return Err(malformed(format!(
-                        "copula dimension {i} (rng \"{name}\") has varId {}, expected {} (consecutive varIds)",
-                        s.var_id,
-                        f.var_id + i as u32
-                    )));
-                }
-            }
-        }
+    let mut seeds = Vec::with_capacity(rng_names.len());
+    for name in rng_names {
+        seeds.push(rng_seeds(name, rngs)?);
     }
-    first.ok_or_else(|| malformed("copula has no dimensions"))
+    shared_seed_set(&seeds).map_err(|m| match m {
+        SeedSetMismatch::Empty => malformed("copula has no dimensions"),
+        SeedSetMismatch::DifferentSet => malformed(
+            "copula dimensions do not share one seed set \
+             (entity/seed3/seed4 differ)",
+        ),
+        SeedSetMismatch::NonConsecutive { index, got, want } => malformed(format!(
+            "copula dimension {index} (rng \"{}\") has varId {got}, expected {want} (consecutive varIds)",
+            rng_names[index]
+        )),
+    })
 }
 
 /// The one seed set a direct group's marginals share: same
 /// (entity, seed3, seed4) with consecutive varIds in marginal order.
 fn shared_direct_seeds(dim_seeds: &[HdrSeeds], group: &str) -> Result<HdrSeeds, SlurpError> {
-    let Some(first) = dim_seeds.first() else {
-        return Err(malformed(format!("group \"{group}\" has no marginals")));
-    };
-    for (i, s) in dim_seeds.iter().enumerate() {
-        if s.entity != first.entity || s.seed3 != first.seed3 || s.seed4 != first.seed4 {
-            return Err(malformed(format!(
-                "group \"{group}\": direct marginals do not share one seed set"
-            )));
+    shared_seed_set(dim_seeds).map_err(|m| match m {
+        SeedSetMismatch::Empty => {
+            malformed(format!("group \"{group}\" has no marginals"))
         }
-        if s.var_id != first.var_id + i as u32 {
-            return Err(malformed(format!(
-                "group \"{group}\": direct marginal {i} has varId {}, expected {} (consecutive varIds)",
-                s.var_id,
-                first.var_id + i as u32
-            )));
-        }
-    }
-    Ok(*first)
+        SeedSetMismatch::DifferentSet => malformed(format!(
+            "group \"{group}\": direct marginals do not share one seed set"
+        )),
+        SeedSetMismatch::NonConsecutive { index, got, want } => malformed(format!(
+            "group \"{group}\": direct marginal {index} has varId {got}, expected {want} (consecutive varIds)"
+        )),
+    })
 }
 
 /// Hex of an id's raw digest bytes. This is the persisted form:
