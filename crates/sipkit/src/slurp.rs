@@ -416,7 +416,7 @@ impl Slurp {
     pub fn draw_n(&self, count: usize) -> Result<Vec<DrawnSip>, SlurpError> {
         let mut out = Vec::new();
         for group in &self.groups {
-            out.extend(draw_group(group, self.first_counter, count)?);
+            out.extend(draw_group_marginals(group, self.first_counter, count)?);
         }
         for s in &self.stored {
             out.push(DrawnSip {
@@ -434,7 +434,7 @@ impl Slurp {
             .iter()
             .find(|g| g.name == name)
             .ok_or_else(|| malformed(format!("unknown group \"{name}\"")))?;
-        draw_group(group, self.first_counter, count)
+        draw_group_marginals(group, self.first_counter, count)
     }
 
     /// The coherence id a group's marginal draws with — the same
@@ -456,7 +456,7 @@ impl Slurp {
             .ok_or_else(|| {
                 malformed(format!("group \"{group}\" has no marginal \"{marginal}\""))
             })?;
-        group_marginal_id(g, dim, self.first_counter)
+        derive_group_marginal_id(g, dim, self.first_counter)
     }
 }
 
@@ -529,7 +529,7 @@ fn check_seeds(seeds: &HdrSeeds) -> Result<(), SlurpError> {
 /// Draw one group's marginals. Copula groups share one id (same seeds,
 /// copula, window); direct-draw marginals each use `var_id + i`, so
 /// their ids differ.
-fn draw_group(
+fn draw_group_marginals(
     group: &SlurpGroup,
     first_counter: u32,
     count: usize,
@@ -563,7 +563,7 @@ fn draw_group(
 /// The coherence id a group's marginal `dim` draws with — the same
 /// derivation [`Sip::draw`] / [`Sip::draw_copula`] perform, factored out
 /// so save and load agree without drawing.
-fn group_marginal_id(
+fn derive_group_marginal_id(
     group: &SlurpGroup,
     dim: usize,
     first_counter: u32,
@@ -964,7 +964,7 @@ impl Slurp {
             rounding: None,
             arguments: args,
             metadata: Some(serde_json::json!({
-                "coherenceId": coherence_hex(group_marginal_id(group, dim, self.first_counter)?),
+                "coherenceId": coherence_hex(derive_group_marginal_id(group, dim, self.first_counter)?),
             })),
         })
     }
@@ -1718,7 +1718,8 @@ impl<'a> Rebuilder<'a> {
                 .iter()
                 .position(|m| m.name == sip.name)
                 .unwrap();
-            let expected = coherence_hex(group_marginal_id(group, dim, slurp.first_counter)?);
+            let expected =
+                coherence_hex(derive_group_marginal_id(group, dim, slurp.first_counter)?);
             if hex != expected {
                 return Err(SlurpError::IdMismatch {
                     sip: sip.name.clone(),
