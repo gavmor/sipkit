@@ -93,7 +93,7 @@ use serde_json::Value;
 use crate::copula::{CopulaError, GaussianCopula};
 use crate::hdr::{HdrError, HdrSeeds, MAX_SEED, check_seeds as hdr_check_seeds};
 use crate::metalog::{Metalog, MetalogBounds, MetalogError};
-use crate::sip::{CoherenceId, Sip, SipError};
+use crate::sip::{CoherenceId, Sip, SipError, hex_encode};
 
 /// Bundle format identifier (see module docs). Unknown values are a
 /// typed error on load.
@@ -2017,7 +2017,7 @@ fn shared_direct_seeds(dim_seeds: &[HdrSeeds], group: &str) -> Result<HdrSeeds, 
 /// bytes and cannot be inverted, so the bundle stores the bytes
 /// themselves (hex-encoded) and restores them with `from_bytes`.
 fn coherence_hex(id: CoherenceId) -> String {
-    id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    hex_encode(id.as_bytes())
 }
 
 fn parse_coherence_hex(hex: &str, sip: &str) -> Result<CoherenceId, SlurpError> {
@@ -2033,8 +2033,6 @@ fn parse_coherence_hex(hex: &str, sip: &str) -> Result<CoherenceId, SlurpError> 
         let lo = (bytes[2 * i + 1] as char).to_digit(16).unwrap();
         out[i] = ((hi << 4) | lo) as u8;
     }
-    // CoherenceId's digest bytes are exposed via as_bytes; rebuild from
-    // hex through the public constructor path is not available, so use
-    // the from-hex helper below.
+    // Rebuild from the decoded bytes through the public constructor.
     Ok(CoherenceId::from_bytes(out))
 }

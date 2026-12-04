@@ -114,11 +114,13 @@ fn canonical_virtual_bytes(
     b
 }
 
+/// Hex-encode bytes, two lowercase characters per byte.
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_encode(&Sha256::digest(bytes))
 }
 
 /// Opaque identifier for the coherent set a SIP belongs to: two SIPs with
