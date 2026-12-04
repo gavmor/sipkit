@@ -9,12 +9,20 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
-# float_roundtrip: default parsing may be off by one ulp; golden vectors need exact values.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+# Real JSON Schema validation of emitted bundles against the published
+# SIPmath schema (multi-lib-schema-2021-08-19.json, draft-07), test-only:
+# the compatibility claim in #14 turns on it, so it is checked with a
+# validator, not by hand.
+jsonschema = "0.28"
 
 [dependencies]
 distrs = "0.2.3"
 libm = "0.2.16"
+# JSON save/load for Slurp bundles (#14): serde with derive, and
+# serde_json with float_roundtrip so serialized floats parse back bit
+# for bit (ryu shortest-round-trip representation).
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # SHA-256 for the coherence identity digest (#12): an established hash
 # crate, per #15's rule against hand-rolling a hash.
 sha2 = "0.11"
