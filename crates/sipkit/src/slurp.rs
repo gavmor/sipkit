@@ -1046,7 +1046,7 @@ impl Slurp {
         if block.format != SLURP_FORMAT {
             return Err(SlurpError::UnknownFormat(block.format.clone()));
         }
-        let (slurp, _) = reconstruct(&bundle, &HashMap::new(), true)?;
+        let (slurp, _) = reconstruct_strict(&bundle, &HashMap::new())?;
         Ok(slurp)
     }
 
@@ -1064,7 +1064,7 @@ impl Slurp {
         {
             return Err(SlurpError::UnknownFormat(block.format.clone()));
         }
-        reconstruct(&bundle, params, false)
+        reconstruct_lenient(&bundle, params)
     }
 }
 
@@ -1079,584 +1079,707 @@ struct CopulaDef {
     layers: Vec<String>,
 }
 
-/// Shared reconstruction for both load paths. `strict` is the bundle
-/// path (`from_json`); the import path is lenient about unsupported
-/// functions (skip + note) and missing stored ids (mint fresh).
-fn reconstruct(
+/// Strictness of reconstruction: the bundle path (`from_json`) errors on
+/// anything out of scope; the import path (`from_sipmath_json`) skips it
+/// with a note instead (and mints fresh stored ids where the file
+/// carries none).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportMode {
+    Strict,
+    Lenient,
+}
+
+impl ImportMode {
+    fn is_strict(self) -> bool {
+        self == ImportMode::Strict
+    }
+}
+
+/// Header fields every reconstruction needs, resolved from the bundle
+/// with mode-dependent defaults (strict requires them present).
+struct Header {
+    version: String,
+    trials: usize,
+    provenance: Provenance,
+    first_counter: u32,
+}
+
+/// Group plan: in bundle mode the sipkit block lists the groups; in
+/// import mode groups are inferred, so the plan is empty.
+struct GroupPlan {
+    order: Vec<String>,
+    marginals: HashMap<String, Vec<String>>,
+}
+
+/// One SIP as parsed from the file, before group membership is
+/// resolved.
+struct ParsedSip {
+    name: String,
+    metalog: Option<Metalog>,
+    stored_trials: Option<Vec<f64>>,
+    ref_source: String,
+    ref_name: String,
+    ref_layer: Option<String>,
+    coherence_hex: Option<String>,
+}
+
+/// Shared reconstruction for both load paths, split into phases so each
+/// step can be read on its own. The two entry points differ only in
+/// mode.
+struct Rebuilder<'a> {
+    bundle: &'a BundleJson,
+    params: &'a HashMap<String, u32>,
+    mode: ImportMode,
+}
+
+fn reconstruct_strict(
     bundle: &BundleJson,
     params: &HashMap<String, u32>,
-    strict: bool,
 ) -> Result<(Slurp, Vec<String>), SlurpError> {
-    let mut notes = Vec::new();
-    // objectType is required by the standard's prose in all SIPmath
-    // libraries; the published schema does not enforce it, so check it
-    // here (the honest bar for "compatible").
-    match &bundle.object_type {
-        Some(t) if t == "sipModel" => {}
-        Some(t) => {
-            return Err(malformed(format!(
-                "objectType must be \"sipModel\", got \"{t}\""
-            )));
-        }
-        None => {
-            return Err(malformed(
-                "missing required \"objectType\" (must be \"sipModel\")",
-            ));
-        }
-    }
-    if let Some(l) = &bundle.library_type {
-        if !l.starts_with("SIPmath") {
-            return Err(malformed(format!(
-                "libraryType must start with \"SIPmath\", got \"{l}\""
-            )));
-        }
-    } else if strict {
-        return Err(malformed("missing required \"libraryType\""));
-    }
-    if bundle.name.is_empty() {
-        return Err(malformed("bundle name must be non-empty"));
-    }
-    let block = bundle.sipkit.as_ref();
-    let version = match &bundle.version {
-        Some(v) if !v.is_empty() => v.clone(),
-        _ => {
-            if strict {
-                return Err(malformed("missing required \"version\""));
-            }
-            "1".to_string()
-        }
-    };
-    let trials = match bundle.pm_trials {
-        Some(t) => t,
-        None => {
-            if strict {
-                return Err(malformed("missing required \"PM_Trials\""));
-            }
-            DEFAULT_TRIALS
-        }
-    };
-    let (provenance, first_counter) = match block {
-        Some(b) => (b.provenance.clone(), b.first_counter),
-        None => (
-            Provenance {
-                source: bundle
-                    .provenance
-                    .clone()
-                    .unwrap_or_else(|| "unknown".to_string()),
-                retrieved: bundle
-                    .date_created
-                    .clone()
-                    .unwrap_or_else(|| "unknown".to_string()),
-                method: "imported from SIPmath 3.1 JSON".to_string(),
-            },
-            1,
-        ),
-    };
+    Rebuilder::new(bundle, params, ImportMode::Strict).rebuild()
+}
 
-    // Global variables (matrices are parsed lazily, when referenced).
-    let mut global_vars: HashMap<String, &Value> = HashMap::new();
-    for gv in &bundle.global_variables {
-        if global_vars.insert(gv.name.clone(), &gv.value).is_some() {
-            return Err(malformed(format!(
-                "duplicate global variable \"{}\"",
-                gv.name
-            )));
+fn reconstruct_lenient(
+    bundle: &BundleJson,
+    params: &HashMap<String, u32>,
+) -> Result<(Slurp, Vec<String>), SlurpError> {
+    Rebuilder::new(bundle, params, ImportMode::Lenient).rebuild()
+}
+
+impl<'a> Rebuilder<'a> {
+    fn new(bundle: &'a BundleJson, params: &'a HashMap<String, u32>, mode: ImportMode) -> Self {
+        Self {
+            bundle,
+            params,
+            mode,
         }
     }
 
-    // RNG nodes.
-    let mut rngs: HashMap<String, RngDef> = HashMap::new();
-    for node in &bundle.u01.rng {
-        let def = match node.function.as_str() {
-            "HDR_2_0" => RngDef::Hdr(parse_hdr_args(&node.arguments, params, &node.name)?),
-            "Index" => RngDef::Index,
-            other => {
-                if strict {
-                    return Err(SlurpError::UnsupportedFunction(format!(
-                        "rng \"{}\" uses function \"{other}\"",
-                        node.name
-                    )));
-                }
-                notes.push(format!(
-                    "skipped rng \"{}\" (unsupported function \"{other}\")",
-                    node.name
-                ));
-                continue;
-            }
-        };
-        if rngs.insert(node.name.clone(), def).is_some() {
-            return Err(malformed(format!("duplicate rng name \"{}\"", node.name)));
-        }
+    fn rebuild(self) -> Result<(Slurp, Vec<String>), SlurpError> {
+        let mut notes = Vec::new();
+        let header = self.parse_header()?;
+        let global_vars = self.parse_global_vars()?;
+        let rngs = self.parse_rngs(&mut notes)?;
+        let copulas = self.parse_copulas(&mut notes)?;
+        let plan = self.plan_groups()?;
+        let parsed = self.parse_sips(&mut notes)?;
+        let groups = self.build_groups(&plan, &parsed, &copulas, &rngs, &global_vars)?;
+        let stored = self.build_stored_sips(&parsed, &mut notes)?;
+        let slurp = Slurp::new(
+            self.bundle.name.clone(),
+            header.version,
+            header.provenance,
+            header.trials,
+            header.first_counter,
+            groups,
+            stored,
+        )?;
+        self.verify_virtual_ids(&slurp)?;
+        Ok((slurp, notes))
     }
 
-    // Copula nodes.
-    let mut copulas: HashMap<String, CopulaDef> = HashMap::new();
-    for node in &bundle.u01.copula {
-        let def = match node.function.as_str() {
-            "GaussianCopula" => parse_gaussian_args(&node.arguments, &node.name)?,
-            other => {
-                if strict {
-                    return Err(SlurpError::UnsupportedFunction(format!(
-                        "copula \"{}\" uses function \"{other}\"",
-                        node.name
-                    )));
-                }
-                notes.push(format!(
-                    "skipped copula \"{}\" (unsupported function \"{other}\")",
-                    node.name
-                ));
-                continue;
-            }
-        };
-        if def.1.len() != node.copula_layer.len() {
-            return Err(malformed(format!(
-                "copula \"{}\": {} rng names but {} copula layers",
-                node.name,
-                def.1.len(),
-                node.copula_layer.len()
-            )));
-        }
-        let def = CopulaDef {
-            matrix_var: def.0,
-            rng_names: def.1,
-            layers: node.copula_layer.clone(),
-        };
-        if copulas.insert(node.name.clone(), def).is_some() {
-            return Err(malformed(format!(
-                "duplicate copula name \"{}\"",
-                node.name
-            )));
-        }
-    }
-
-    // Group plan: in bundle mode the sipkit block lists the groups; in
-    // import mode groups are inferred (copula groups from copula nodes,
-    // one singleton group per direct SIP).
-    let mut group_order: Vec<String> = Vec::new();
-    let mut group_marginals: HashMap<String, Vec<String>> = HashMap::new();
-    if let Some(b) = block {
-        for g in &b.groups {
-            if g.marginals.is_empty() {
+    fn parse_header(&self) -> Result<Header, SlurpError> {
+        // objectType is required by the standard's prose in all SIPmath
+        // libraries; the published schema does not enforce it, so check it
+        // here (the honest bar for "compatible").
+        match &self.bundle.object_type {
+            Some(t) if t == "sipModel" => {}
+            Some(t) => {
                 return Err(malformed(format!(
-                    "sipkit group \"{}\" has no marginals",
-                    g.name
+                    "objectType must be \"sipModel\", got \"{t}\""
                 )));
             }
-            if group_marginals
-                .insert(g.name.clone(), g.marginals.clone())
-                .is_some()
-            {
-                return Err(malformed(format!("duplicate sipkit group \"{}\"", g.name)));
+            None => {
+                return Err(malformed(
+                    "missing required \"objectType\" (must be \"sipModel\")",
+                ));
             }
-            group_order.push(g.name.clone());
         }
+        if let Some(l) = &self.bundle.library_type {
+            if !l.starts_with("SIPmath") {
+                return Err(malformed(format!(
+                    "libraryType must start with \"SIPmath\", got \"{l}\""
+                )));
+            }
+        } else if self.mode.is_strict() {
+            return Err(malformed("missing required \"libraryType\""));
+        }
+        if self.bundle.name.is_empty() {
+            return Err(malformed("bundle name must be non-empty"));
+        }
+        let block = self.bundle.sipkit.as_ref();
+        let version = match &self.bundle.version {
+            Some(v) if !v.is_empty() => v.clone(),
+            _ => {
+                if self.mode.is_strict() {
+                    return Err(malformed("missing required \"version\""));
+                }
+                "1".to_string()
+            }
+        };
+        let trials = match self.bundle.pm_trials {
+            Some(t) => t,
+            None => {
+                if self.mode.is_strict() {
+                    return Err(malformed("missing required \"PM_Trials\""));
+                }
+                DEFAULT_TRIALS
+            }
+        };
+        let (provenance, first_counter) = match block {
+            Some(b) => (b.provenance.clone(), b.first_counter),
+            None => (
+                Provenance {
+                    source: self
+                        .bundle
+                        .provenance
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    retrieved: self
+                        .bundle
+                        .date_created
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    method: "imported from SIPmath 3.1 JSON".to_string(),
+                },
+                1,
+            ),
+        };
+        Ok(Header {
+            version,
+            trials,
+            provenance,
+            first_counter,
+        })
     }
 
-    // First pass over SIPs: parse metalogs and stored arrays, record
-    // refs; group membership is resolved in the second pass.
-    struct ParsedSip {
-        name: String,
-        metalog: Option<Metalog>,
-        stored_trials: Option<Vec<f64>>,
-        ref_source: String,
-        ref_name: String,
-        ref_layer: Option<String>,
-        coherence_hex: Option<String>,
+    /// Global variables (matrices are parsed lazily, when referenced).
+    fn parse_global_vars(&self) -> Result<HashMap<String, &Value>, SlurpError> {
+        let mut global_vars: HashMap<String, &Value> = HashMap::new();
+        for gv in &self.bundle.global_variables {
+            if global_vars.insert(gv.name.clone(), &gv.value).is_some() {
+                return Err(malformed(format!(
+                    "duplicate global variable \"{}\"",
+                    gv.name
+                )));
+            }
+        }
+        Ok(global_vars)
     }
-    let mut parsed: Vec<ParsedSip> = Vec::new();
-    for sip in &bundle.sips {
-        // Environment first: an environment-specific variant (e.g.
-        // lib 09's PsiNormal/RiskNormal StandardNormal) is skipped
-        // as environment-specific whatever its function is.
-        if let Some(env) = &sip.environment {
-            if strict {
-                return Err(SlurpError::UnsupportedFunction(format!(
-                    "SIP \"{}\" is environment-specific (\"{env}\")",
-                    sip.name
+
+    fn parse_rngs(&self, notes: &mut Vec<String>) -> Result<HashMap<String, RngDef>, SlurpError> {
+        let mut rngs: HashMap<String, RngDef> = HashMap::new();
+        for node in &self.bundle.u01.rng {
+            let def = match node.function.as_str() {
+                "HDR_2_0" => RngDef::Hdr(parse_hdr_args(&node.arguments, self.params, &node.name)?),
+                "Index" => RngDef::Index,
+                other => {
+                    if self.mode.is_strict() {
+                        return Err(SlurpError::UnsupportedFunction(format!(
+                            "rng \"{}\" uses function \"{other}\"",
+                            node.name
+                        )));
+                    }
+                    notes.push(format!(
+                        "skipped rng \"{}\" (unsupported function \"{other}\")",
+                        node.name
+                    ));
+                    continue;
+                }
+            };
+            if rngs.insert(node.name.clone(), def).is_some() {
+                return Err(malformed(format!("duplicate rng name \"{}\"", node.name)));
+            }
+        }
+        Ok(rngs)
+    }
+
+    fn parse_copulas(
+        &self,
+        notes: &mut Vec<String>,
+    ) -> Result<HashMap<String, CopulaDef>, SlurpError> {
+        let mut copulas: HashMap<String, CopulaDef> = HashMap::new();
+        for node in &self.bundle.u01.copula {
+            let def = match node.function.as_str() {
+                "GaussianCopula" => parse_gaussian_args(&node.arguments, &node.name)?,
+                other => {
+                    if self.mode.is_strict() {
+                        return Err(SlurpError::UnsupportedFunction(format!(
+                            "copula \"{}\" uses function \"{other}\"",
+                            node.name
+                        )));
+                    }
+                    notes.push(format!(
+                        "skipped copula \"{}\" (unsupported function \"{other}\")",
+                        node.name
+                    ));
+                    continue;
+                }
+            };
+            if def.1.len() != node.copula_layer.len() {
+                return Err(malformed(format!(
+                    "copula \"{}\": {} rng names but {} copula layers",
+                    node.name,
+                    def.1.len(),
+                    node.copula_layer.len()
                 )));
             }
-            notes.push(format!(
-                "skipped SIP \"{}\" (environment-specific \"{env}\")",
-                sip.name
-            ));
-            continue;
-        }
-        let is_stored = sip.function == "SIP_Array";
-        let is_metalog = sip.function == "Metalog_1_0" || sip.function == "Metalog_2_0";
-        if !is_metalog && !is_stored {
-            if strict {
-                return Err(SlurpError::UnsupportedFunction(format!(
-                    "SIP \"{}\" uses function \"{}\"",
-                    sip.name, sip.function
+            let def = CopulaDef {
+                matrix_var: def.0,
+                rng_names: def.1,
+                layers: node.copula_layer.clone(),
+            };
+            if copulas.insert(node.name.clone(), def).is_some() {
+                return Err(malformed(format!(
+                    "duplicate copula name \"{}\"",
+                    node.name
                 )));
             }
-            notes.push(format!(
-                "skipped SIP \"{}\" (unsupported function \"{}\")",
-                sip.name, sip.function
-            ));
-            continue;
         }
-        if let Some(r) = &sip.rounding
-            && r != "none"
-        {
-            return Err(SlurpError::UnsupportedFunction(format!(
-                "SIP \"{}\" uses rounding \"{r}\" (trial values would differ unrounded)",
-                sip.name
-            )));
+        Ok(copulas)
+    }
+
+    /// Group plan: in bundle mode the sipkit block lists the groups; in
+    /// import mode groups are inferred (copula groups from copula nodes,
+    /// one singleton group per direct SIP).
+    fn plan_groups(&self) -> Result<GroupPlan, SlurpError> {
+        let mut order: Vec<String> = Vec::new();
+        let mut marginals: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some(b) = self.bundle.sipkit.as_ref() {
+            for g in &b.groups {
+                if g.marginals.is_empty() {
+                    return Err(malformed(format!(
+                        "sipkit group \"{}\" has no marginals",
+                        g.name
+                    )));
+                }
+                if marginals
+                    .insert(g.name.clone(), g.marginals.clone())
+                    .is_some()
+                {
+                    return Err(malformed(format!("duplicate sipkit group \"{}\"", g.name)));
+                }
+                order.push(g.name.clone());
+            }
         }
-        let coherence_hex = sip
-            .metadata
-            .as_ref()
-            .and_then(|m| m.get("coherenceId"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        if is_metalog {
-            let args = obj(&sip.arguments, &format!("SIP \"{}\" arguments", sip.name))?;
-            let coeffs = as_array(
-                req(
-                    args,
-                    "aCoefficients",
-                    &format!("SIP \"{}\" arguments", sip.name),
-                )?,
-                "aCoefficients",
-            )?
-            .iter()
-            .map(|v| as_f64(v, "aCoefficients entry"))
-            .collect::<Result<Vec<f64>, _>>()?;
-            let lower = match args.get("lowerBound") {
-                Some(v) => Some(as_f64(v, "lowerBound")?),
-                None => None,
-            };
-            let upper = match args.get("upperBound") {
-                Some(v) => Some(as_f64(v, "upperBound")?),
-                None => None,
-            };
-            let metalog = Metalog::new(coeffs, bounds_from_json(lower, upper))?;
-            parsed.push(ParsedSip {
-                name: sip.name.clone(),
-                metalog: Some(metalog),
-                stored_trials: None,
-                ref_source: sip.ref_.source.clone(),
-                ref_name: sip.ref_.name.clone(),
-                ref_layer: sip.ref_.copula_layer.clone(),
-                coherence_hex,
-            });
-        } else {
-            let args = obj(&sip.arguments, &format!("SIP \"{}\" arguments", sip.name))?;
-            let kind = as_str(
-                req(args, "type", &format!("SIP \"{}\" arguments", sip.name))?,
-                "SIP_Array type",
-            )?;
-            if kind != "array" {
-                if strict {
+        Ok(GroupPlan { order, marginals })
+    }
+
+    /// First pass over SIPs: parse metalogs and stored arrays, record
+    /// refs; group membership is resolved in the second pass.
+    fn parse_sips(&self, notes: &mut Vec<String>) -> Result<Vec<ParsedSip>, SlurpError> {
+        let mut parsed: Vec<ParsedSip> = Vec::new();
+        for sip in &self.bundle.sips {
+            // Environment first: an environment-specific variant (e.g.
+            // lib 09's PsiNormal/RiskNormal StandardNormal) is skipped
+            // as environment-specific whatever its function is.
+            if let Some(env) = &sip.environment {
+                if self.mode.is_strict() {
                     return Err(SlurpError::UnsupportedFunction(format!(
-                        "SIP \"{}\" is an external SIP_Array (type \"{kind}\")",
+                        "SIP \"{}\" is environment-specific (\"{env}\")",
                         sip.name
                     )));
                 }
                 notes.push(format!(
-                    "skipped SIP \"{}\" (external SIP_Array type \"{kind}\")",
+                    "skipped SIP \"{}\" (environment-specific \"{env}\")",
                     sip.name
                 ));
                 continue;
             }
-            let trials = as_array(
-                req(args, "value", &format!("SIP \"{}\" arguments", sip.name))?,
-                "SIP_Array value",
-            )?
-            .iter()
-            .map(|v| as_f64(v, "SIP_Array value entry"))
-            .collect::<Result<Vec<f64>, _>>()?;
-            parsed.push(ParsedSip {
-                name: sip.name.clone(),
-                metalog: None,
-                stored_trials: Some(trials),
-                ref_source: sip.ref_.source.clone(),
-                ref_name: sip.ref_.name.clone(),
-                ref_layer: sip.ref_.copula_layer.clone(),
-                coherence_hex,
-            });
-        }
-    }
-
-    // Second pass: build groups and stored SIPs.
-    let mut groups: Vec<SlurpGroup> = Vec::new();
-    let mut stored: Vec<StoredSip> = Vec::new();
-    let mut seen_marginals: HashSet<String> = HashSet::new();
-    // Copula groups, in first-appearance order of their SIPs.
-    let mut copula_group_names: Vec<String> = Vec::new();
-    for p in &parsed {
-        if p.metalog.is_none() || p.ref_source != "copula" {
-            continue;
-        }
-        if !copula_group_names.contains(&p.ref_name) {
-            copula_group_names.push(p.ref_name.clone());
-        }
-    }
-    // In bundle mode the block lists the groups; every copula group in
-    // the file must be listed, and every listed group must exist.
-    if block.is_some() {
-        for name in &copula_group_names {
-            if !group_marginals.contains_key(name) {
-                return Err(malformed(format!(
-                    "copula group \"{name}\" is not listed in the sipkit block"
-                )));
-            }
-        }
-    }
-    let build_group = |name: &str,
-                       marginal_names: &[String],
-                       parsed: &[ParsedSip],
-                       copulas: &HashMap<String, CopulaDef>,
-                       rngs: &HashMap<String, RngDef>,
-                       global_vars: &HashMap<String, &Value>|
-     -> Result<SlurpGroup, SlurpError> {
-        let mut marginals: Vec<NamedMetalog> = Vec::new();
-        let mut copula_node: Option<&str> = None;
-        for mname in marginal_names {
-            let p = parsed.iter().find(|p| &p.name == mname).ok_or_else(|| {
-                malformed(format!("group \"{name}\" lists unknown SIP \"{mname}\""))
-            })?;
-            let metalog = p.metalog.clone().ok_or_else(|| {
-                malformed(format!(
-                    "group \"{name}\" lists non-Metalog SIP \"{mname}\""
-                ))
-            })?;
-            match p.ref_source.as_str() {
-                "copula" => {
-                    match copula_node {
-                        None => copula_node = Some(p.ref_name.as_str()),
-                        Some(n) if n != p.ref_name => {
-                            return Err(malformed(format!(
-                                "group \"{name}\" mixes copulas \"{n}\" and \"{}\"",
-                                p.ref_name
-                            )));
-                        }
-                        _ => {}
-                    }
-                    if p.ref_layer.is_none() {
-                        return Err(malformed(format!(
-                            "SIP \"{mname}\" refs copula without a copulaLayer"
-                        )));
-                    }
-                }
-                "rng" => {
-                    if copula_node.is_some() {
-                        return Err(malformed(format!(
-                            "group \"{name}\" mixes copula and rng refs"
-                        )));
-                    }
-                }
-                other => {
-                    return Err(malformed(format!(
-                        "SIP \"{mname}\" has unknown ref source \"{other}\""
-                    )));
-                }
-            }
-            marginals.push(NamedMetalog {
-                name: mname.clone(),
-                metalog,
-            });
-        }
-        match copula_node {
-            Some(cname) => {
-                let def = copulas
-                    .get(cname)
-                    .ok_or_else(|| malformed(format!("SIP refs unknown copula \"{cname}\"")))?;
-                if def.rng_names.len() != marginals.len() {
-                    return Err(malformed(format!(
-                        "copula \"{cname}\" has {} dimensions but group \"{name}\" has {} marginals",
-                        def.rng_names.len(),
-                        marginals.len()
-                    )));
-                }
-                // Marginal order is layer order: marginals[i] must ref layers[i].
-                for (i, m) in marginals.iter().enumerate() {
-                    let p = parsed.iter().find(|p| p.name == m.name).unwrap();
-                    if p.ref_layer.as_deref() != Some(def.layers[i].as_str()) {
-                        return Err(malformed(format!(
-                            "group \"{name}\": marginal \"{}\" refs layer {:?}, expected \"{}\" (dimension {i})",
-                            m.name, p.ref_layer, def.layers[i]
-                        )));
-                    }
-                }
-                let seeds = shared_seeds(&def.rng_names, rngs)?;
-                let matrix = {
-                    let v = global_vars.get(&def.matrix_var).ok_or_else(|| {
-                        malformed(format!(
-                            "copula \"{cname}\" references unknown global variable \"{}\"",
-                            def.matrix_var
-                        ))
-                    })?;
-                    sparse_to_dense(v, &format!("global variable \"{}\"", def.matrix_var))?
-                };
-                if matrix.len() != marginals.len() {
-                    return Err(malformed(format!(
-                        "copula \"{cname}\": matrix is {}x{} but the group has {} marginals",
-                        matrix.len(),
-                        matrix.len(),
-                        marginals.len()
-                    )));
-                }
-                SlurpGroup::new(name.to_string(), seeds, Some(matrix), marginals)
-            }
-            None => {
-                // Direct group: every marginal refs its own rng node; the
-                // nodes must share (entity, seed3, seed4) with consecutive
-                // varIds in marginal order.
-                let mut dim_seeds = Vec::with_capacity(marginals.len());
-                for m in &marginals {
-                    let p = parsed.iter().find(|p| p.name == m.name).unwrap();
-                    dim_seeds.push(rng_seeds(&p.ref_name, rngs)?);
-                }
-                let seeds = shared_direct_seeds(&dim_seeds, name)?;
-                SlurpGroup::new(name.to_string(), seeds, None, marginals)
-            }
-        }
-    };
-
-    if block.is_some() {
-        for gname in &group_order {
-            let marginal_names = group_marginals.get(gname).unwrap().clone();
-            for m in &marginal_names {
-                if !seen_marginals.insert(m.clone()) {
-                    return Err(malformed(format!(
-                        "SIP \"{m}\" appears in more than one sipkit group"
-                    )));
-                }
-            }
-            groups.push(build_group(
-                gname,
-                &marginal_names,
-                &parsed,
-                &copulas,
-                &rngs,
-                &global_vars,
-            )?);
-        }
-        // Every parsed metalog SIP must be in exactly one listed group.
-        for p in &parsed {
-            if p.metalog.is_some() && !seen_marginals.contains(&p.name) {
-                return Err(malformed(format!(
-                    "SIP \"{}\" is not listed in any sipkit group",
-                    p.name
-                )));
-            }
-        }
-    } else {
-        // Import mode: copula groups from copula nodes (name = node
-        // name), one singleton group per direct SIP (name = SIP name).
-        for cname in &copula_group_names {
-            let marginal_names: Vec<String> = parsed
-                .iter()
-                .filter(|p| p.metalog.is_some() && p.ref_source == "copula" && &p.ref_name == cname)
-                .map(|p| p.name.clone())
-                .collect();
-            // Order by layer position.
-            let def = copulas.get(cname).unwrap();
-            let mut ordered = marginal_names.clone();
-            ordered.sort_by_key(|m| {
-                let p = parsed.iter().find(|p| &p.name == m).unwrap();
-                def.layers
-                    .iter()
-                    .position(|l| Some(l) == p.ref_layer.as_ref())
-                    .unwrap_or(usize::MAX)
-            });
-            for m in &ordered {
-                seen_marginals.insert(m.clone());
-            }
-            groups.push(build_group(
-                cname,
-                &ordered,
-                &parsed,
-                &copulas,
-                &rngs,
-                &global_vars,
-            )?);
-        }
-        for p in &parsed {
-            if p.metalog.is_some() && p.ref_source == "rng" && !seen_marginals.contains(&p.name) {
-                seen_marginals.insert(p.name.clone());
-                groups.push(build_group(
-                    &p.name,
-                    std::slice::from_ref(&p.name),
-                    &parsed,
-                    &copulas,
-                    &rngs,
-                    &global_vars,
-                )?);
-            }
-        }
-    }
-
-    // Stored SIPs.
-    for p in &parsed {
-        let trials = match &p.stored_trials {
-            Some(t) => t,
-            None => continue,
-        };
-        let coherence = match &p.coherence_hex {
-            Some(hex) => parse_coherence_hex(hex, &p.name)?,
-            None => {
-                if strict {
-                    return Err(malformed(format!(
-                        "stored SIP \"{}\" has no persisted coherenceId",
-                        p.name
+            let is_stored = sip.function == "SIP_Array";
+            let is_metalog = sip.function == "Metalog_1_0" || sip.function == "Metalog_2_0";
+            if !is_metalog && !is_stored {
+                if self.mode.is_strict() {
+                    return Err(SlurpError::UnsupportedFunction(format!(
+                        "SIP \"{}\" uses function \"{}\"",
+                        sip.name, sip.function
                     )));
                 }
                 notes.push(format!(
-                    "minted a fresh stored id for \"{}\" (file carries none)",
-                    p.name
+                    "skipped SIP \"{}\" (unsupported function \"{}\")",
+                    sip.name, sip.function
                 ));
-                CoherenceId::fresh_stored()?
+                continue;
             }
-        };
-        stored.push(StoredSip::new(p.name.clone(), trials.clone(), coherence)?);
+            if let Some(r) = &sip.rounding
+                && r != "none"
+            {
+                return Err(SlurpError::UnsupportedFunction(format!(
+                    "SIP \"{}\" uses rounding \"{r}\" (trial values would differ unrounded)",
+                    sip.name
+                )));
+            }
+            let coherence_hex = sip
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("coherenceId"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if is_metalog {
+                let args = obj(&sip.arguments, &format!("SIP \"{}\" arguments", sip.name))?;
+                let coeffs = as_array(
+                    req(
+                        args,
+                        "aCoefficients",
+                        &format!("SIP \"{}\" arguments", sip.name),
+                    )?,
+                    "aCoefficients",
+                )?
+                .iter()
+                .map(|v| as_f64(v, "aCoefficients entry"))
+                .collect::<Result<Vec<f64>, _>>()?;
+                let lower = match args.get("lowerBound") {
+                    Some(v) => Some(as_f64(v, "lowerBound")?),
+                    None => None,
+                };
+                let upper = match args.get("upperBound") {
+                    Some(v) => Some(as_f64(v, "upperBound")?),
+                    None => None,
+                };
+                let metalog = Metalog::new(coeffs, bounds_from_json(lower, upper))?;
+                parsed.push(ParsedSip {
+                    name: sip.name.clone(),
+                    metalog: Some(metalog),
+                    stored_trials: None,
+                    ref_source: sip.ref_.source.clone(),
+                    ref_name: sip.ref_.name.clone(),
+                    ref_layer: sip.ref_.copula_layer.clone(),
+                    coherence_hex,
+                });
+            } else {
+                let args = obj(&sip.arguments, &format!("SIP \"{}\" arguments", sip.name))?;
+                let kind = as_str(
+                    req(args, "type", &format!("SIP \"{}\" arguments", sip.name))?,
+                    "SIP_Array type",
+                )?;
+                if kind != "array" {
+                    if self.mode.is_strict() {
+                        return Err(SlurpError::UnsupportedFunction(format!(
+                            "SIP \"{}\" is an external SIP_Array (type \"{kind}\")",
+                            sip.name
+                        )));
+                    }
+                    notes.push(format!(
+                        "skipped SIP \"{}\" (external SIP_Array type \"{kind}\")",
+                        sip.name
+                    ));
+                    continue;
+                }
+                let trials = as_array(
+                    req(args, "value", &format!("SIP \"{}\" arguments", sip.name))?,
+                    "SIP_Array value",
+                )?
+                .iter()
+                .map(|v| as_f64(v, "SIP_Array value entry"))
+                .collect::<Result<Vec<f64>, _>>()?;
+                parsed.push(ParsedSip {
+                    name: sip.name.clone(),
+                    metalog: None,
+                    stored_trials: Some(trials),
+                    ref_source: sip.ref_.source.clone(),
+                    ref_name: sip.ref_.name.clone(),
+                    ref_layer: sip.ref_.copula_layer.clone(),
+                    coherence_hex,
+                });
+            }
+        }
+        Ok(parsed)
     }
 
-    let slurp = Slurp::new(
-        bundle.name.clone(),
-        version,
-        provenance,
-        trials,
-        first_counter,
-        groups,
-        stored,
-    )?;
+    /// Second pass: build groups from the plan (bundle mode) or infer
+    /// them (import mode).
+    fn build_groups(
+        &self,
+        plan: &GroupPlan,
+        parsed: &[ParsedSip],
+        copulas: &HashMap<String, CopulaDef>,
+        rngs: &HashMap<String, RngDef>,
+        global_vars: &HashMap<String, &Value>,
+    ) -> Result<Vec<SlurpGroup>, SlurpError> {
+        let mut groups: Vec<SlurpGroup> = Vec::new();
+        let mut seen_marginals: HashSet<String> = HashSet::new();
+        // Copula groups, in first-appearance order of their SIPs.
+        let mut copula_group_names: Vec<String> = Vec::new();
+        for p in parsed {
+            if p.metalog.is_none() || p.ref_source != "copula" {
+                continue;
+            }
+            if !copula_group_names.contains(&p.ref_name) {
+                copula_group_names.push(p.ref_name.clone());
+            }
+        }
+        // In bundle mode the block lists the groups; every copula group in
+        // the file must be listed, and every listed group must exist.
+        if self.bundle.sipkit.is_some() {
+            for name in &copula_group_names {
+                if !plan.marginals.contains_key(name) {
+                    return Err(malformed(format!(
+                        "copula group \"{name}\" is not listed in the sipkit block"
+                    )));
+                }
+            }
+        }
+        if self.bundle.sipkit.is_some() {
+            for gname in &plan.order {
+                let marginal_names = plan.marginals.get(gname).unwrap().clone();
+                for m in &marginal_names {
+                    if !seen_marginals.insert(m.clone()) {
+                        return Err(malformed(format!(
+                            "SIP \"{m}\" appears in more than one sipkit group"
+                        )));
+                    }
+                }
+                groups.push(build_group(
+                    gname,
+                    &marginal_names,
+                    parsed,
+                    copulas,
+                    rngs,
+                    global_vars,
+                )?);
+            }
+            // Every parsed metalog SIP must be in exactly one listed group.
+            for p in parsed {
+                if p.metalog.is_some() && !seen_marginals.contains(&p.name) {
+                    return Err(malformed(format!(
+                        "SIP \"{}\" is not listed in any sipkit group",
+                        p.name
+                    )));
+                }
+            }
+        } else {
+            // Import mode: copula groups from copula nodes (name = node
+            // name), one singleton group per direct SIP (name = SIP name).
+            for cname in &copula_group_names {
+                let marginal_names: Vec<String> = parsed
+                    .iter()
+                    .filter(|p| {
+                        p.metalog.is_some() && p.ref_source == "copula" && &p.ref_name == cname
+                    })
+                    .map(|p| p.name.clone())
+                    .collect();
+                // Order by layer position.
+                let def = copulas.get(cname).unwrap();
+                let mut ordered = marginal_names.clone();
+                ordered.sort_by_key(|m| {
+                    let p = parsed.iter().find(|p| &p.name == m).unwrap();
+                    def.layers
+                        .iter()
+                        .position(|l| Some(l) == p.ref_layer.as_ref())
+                        .unwrap_or(usize::MAX)
+                });
+                for m in &ordered {
+                    seen_marginals.insert(m.clone());
+                }
+                groups.push(build_group(
+                    cname,
+                    &ordered,
+                    parsed,
+                    copulas,
+                    rngs,
+                    global_vars,
+                )?);
+            }
+            for p in parsed {
+                if p.metalog.is_some() && p.ref_source == "rng" && !seen_marginals.contains(&p.name)
+                {
+                    seen_marginals.insert(p.name.clone());
+                    groups.push(build_group(
+                        &p.name,
+                        std::slice::from_ref(&p.name),
+                        parsed,
+                        copulas,
+                        rngs,
+                        global_vars,
+                    )?);
+                }
+            }
+        }
+        Ok(groups)
+    }
 
-    // Verify persisted virtual ids against re-derivation.
-    for sip in &bundle.sips {
-        let Some(hex) = sip
-            .metadata
-            .as_ref()
-            .and_then(|m| m.get("coherenceId"))
-            .and_then(|v| v.as_str())
-        else {
-            continue;
-        };
-        let Some(group) = slurp
-            .groups
+    fn build_stored_sips(
+        &self,
+        parsed: &[ParsedSip],
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<StoredSip>, SlurpError> {
+        let mut stored: Vec<StoredSip> = Vec::new();
+        for p in parsed {
+            let trials = match &p.stored_trials {
+                Some(t) => t,
+                None => continue,
+            };
+            let coherence = match &p.coherence_hex {
+                Some(hex) => parse_coherence_hex(hex, &p.name)?,
+                None => {
+                    if self.mode.is_strict() {
+                        return Err(malformed(format!(
+                            "stored SIP \"{}\" has no persisted coherenceId",
+                            p.name
+                        )));
+                    }
+                    notes.push(format!(
+                        "minted a fresh stored id for \"{}\" (file carries none)",
+                        p.name
+                    ));
+                    CoherenceId::fresh_stored()?
+                }
+            };
+            stored.push(StoredSip::new(p.name.clone(), trials.clone(), coherence)?);
+        }
+        Ok(stored)
+    }
+
+    /// Verify persisted virtual ids against re-derivation.
+    fn verify_virtual_ids(&self, slurp: &Slurp) -> Result<(), SlurpError> {
+        for sip in &self.bundle.sips {
+            let Some(hex) = sip
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("coherenceId"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            let Some(group) = slurp
+                .groups
+                .iter()
+                .find(|g| g.marginals.iter().any(|m| m.name == sip.name))
+            else {
+                continue;
+            };
+            let dim = group
+                .marginals
+                .iter()
+                .position(|m| m.name == sip.name)
+                .unwrap();
+            let expected = coherence_hex(group_marginal_id(group, dim, slurp.first_counter)?);
+            if hex != expected {
+                return Err(SlurpError::IdMismatch {
+                    sip: sip.name.clone(),
+                    expected,
+                    got: hex.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Build one group from its marginal names: resolve each marginal's
+/// parsed SIP, check its ref (copula or rng), then assemble the group
+/// from the copula node or the shared direct seed set.
+fn build_group(
+    name: &str,
+    marginal_names: &[String],
+    parsed: &[ParsedSip],
+    copulas: &HashMap<String, CopulaDef>,
+    rngs: &HashMap<String, RngDef>,
+    global_vars: &HashMap<String, &Value>,
+) -> Result<SlurpGroup, SlurpError> {
+    let mut marginals: Vec<NamedMetalog> = Vec::new();
+    let mut copula_node: Option<&str> = None;
+    for mname in marginal_names {
+        let p = parsed
             .iter()
-            .find(|g| g.marginals.iter().any(|m| m.name == sip.name))
-        else {
-            continue;
-        };
-        let dim = group
-            .marginals
-            .iter()
-            .position(|m| m.name == sip.name)
-            .unwrap();
-        let expected = coherence_hex(group_marginal_id(group, dim, slurp.first_counter)?);
-        if hex != expected {
-            return Err(SlurpError::IdMismatch {
-                sip: sip.name.clone(),
-                expected,
-                got: hex.to_string(),
-            });
+            .find(|p| &p.name == mname)
+            .ok_or_else(|| malformed(format!("group \"{name}\" lists unknown SIP \"{mname}\"")))?;
+        let metalog = p.metalog.clone().ok_or_else(|| {
+            malformed(format!(
+                "group \"{name}\" lists non-Metalog SIP \"{mname}\""
+            ))
+        })?;
+        match p.ref_source.as_str() {
+            "copula" => {
+                match copula_node {
+                    None => copula_node = Some(p.ref_name.as_str()),
+                    Some(n) if n != p.ref_name => {
+                        return Err(malformed(format!(
+                            "group \"{name}\" mixes copulas \"{n}\" and \"{}\"",
+                            p.ref_name
+                        )));
+                    }
+                    _ => {}
+                }
+                if p.ref_layer.is_none() {
+                    return Err(malformed(format!(
+                        "SIP \"{mname}\" refs copula without a copulaLayer"
+                    )));
+                }
+            }
+            "rng" => {
+                if copula_node.is_some() {
+                    return Err(malformed(format!(
+                        "group \"{name}\" mixes copula and rng refs"
+                    )));
+                }
+            }
+            other => {
+                return Err(malformed(format!(
+                    "SIP \"{mname}\" has unknown ref source \"{other}\""
+                )));
+            }
+        }
+        marginals.push(NamedMetalog {
+            name: mname.clone(),
+            metalog,
+        });
+    }
+    match copula_node {
+        Some(cname) => {
+            let def = copulas
+                .get(cname)
+                .ok_or_else(|| malformed(format!("SIP refs unknown copula \"{cname}\"")))?;
+            if def.rng_names.len() != marginals.len() {
+                return Err(malformed(format!(
+                    "copula \"{cname}\" has {} dimensions but group \"{name}\" has {} marginals",
+                    def.rng_names.len(),
+                    marginals.len()
+                )));
+            }
+            // Marginal order is layer order: marginals[i] must ref layers[i].
+            for (i, m) in marginals.iter().enumerate() {
+                let p = parsed.iter().find(|p| p.name == m.name).unwrap();
+                if p.ref_layer.as_deref() != Some(def.layers[i].as_str()) {
+                    return Err(malformed(format!(
+                        "group \"{name}\": marginal \"{}\" refs layer {:?}, expected \"{}\" (dimension {i})",
+                        m.name, p.ref_layer, def.layers[i]
+                    )));
+                }
+            }
+            let seeds = shared_seeds(&def.rng_names, rngs)?;
+            let matrix = {
+                let v = global_vars.get(&def.matrix_var).ok_or_else(|| {
+                    malformed(format!(
+                        "copula \"{cname}\" references unknown global variable \"{}\"",
+                        def.matrix_var
+                    ))
+                })?;
+                sparse_to_dense(v, &format!("global variable \"{}\"", def.matrix_var))?
+            };
+            if matrix.len() != marginals.len() {
+                return Err(malformed(format!(
+                    "copula \"{cname}\": matrix is {}x{} but the group has {} marginals",
+                    matrix.len(),
+                    matrix.len(),
+                    marginals.len()
+                )));
+            }
+            SlurpGroup::new(name.to_string(), seeds, Some(matrix), marginals)
+        }
+        None => {
+            // Direct group: every marginal refs its own rng node; the
+            // nodes must share (entity, seed3, seed4) with consecutive
+            // varIds in marginal order.
+            let mut dim_seeds = Vec::with_capacity(marginals.len());
+            for m in &marginals {
+                let p = parsed.iter().find(|p| p.name == m.name).unwrap();
+                dim_seeds.push(rng_seeds(&p.ref_name, rngs)?);
+            }
+            let seeds = shared_direct_seeds(&dim_seeds, name)?;
+            SlurpGroup::new(name.to_string(), seeds, None, marginals)
         }
     }
-
-    Ok((slurp, notes))
 }
 
 fn parse_hdr_args(
