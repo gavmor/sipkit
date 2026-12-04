@@ -387,26 +387,29 @@ mod tests {
             (0.95, 75_174.0),
         ];
         let m = fit_from_quantiles(&points, 3, MetalogBounds::Lower(0.0)).unwrap();
-        let mut prev = 0.0f64;
-        let mut y = 0.001;
-        while y < 0.999 {
-            let q = m.quantile(y);
-            assert!(q.is_finite() && q > prev, "y={y}: quantile {q} <= {prev}");
-            prev = q;
-            y += 0.001;
-        }
+        assert!(
+            is_monotone_range(&m, 0.001, 0.999, 0.001),
+            "3-term Sudan fit is not monotone on the sampled range"
+        );
     }
 
     fn is_monotone(m: &Metalog) -> bool {
+        is_monotone_range(m, 0.01, 0.99, 0.01)
+    }
+
+    /// Is `m` strictly increasing (and finite) over `[start, end)` at the
+    /// given step? The 3-term pin below needs the finer grid, so the range
+    /// and step are parameters rather than baked into the helper.
+    fn is_monotone_range(m: &Metalog, start: f64, end: f64, step: f64) -> bool {
         let mut prev = 0.0f64;
-        let mut y = 0.01;
-        while y < 0.99 {
+        let mut y = start;
+        while y < end {
             let q = m.quantile(y);
             if !(q.is_finite() && q > prev) {
                 return false;
             }
             prev = q;
-            y += 0.01;
+            y += step;
         }
         true
     }
