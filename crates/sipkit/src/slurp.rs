@@ -855,7 +855,8 @@ impl Slurp {
     /// Floats serialize with ryu shortest-round-trip representation, so
     /// they parse back bit for bit.
     pub fn to_json(&self) -> Result<String, SlurpError> {
-        let bundle = self.to_bundle_json(true)?;
+        let mut bundle = self.to_bundle_json()?;
+        bundle.sipkit = Some(self.sipkit_block());
         Ok(serde_json::to_string_pretty(&bundle)?)
     }
 
@@ -864,131 +865,37 @@ impl Slurp {
     /// (`firstCounter`) is not carried — 3.1 draws from `PM_Index`,
     /// i.e. counter 1.
     pub fn to_sipmath_json(&self) -> Result<String, SlurpError> {
-        let bundle = self.to_bundle_json(false)?;
+        let bundle = self.to_bundle_json()?;
         Ok(serde_json::to_string_pretty(&bundle)?)
     }
 
-    fn to_bundle_json(&self, include_sipkit: bool) -> Result<BundleJson, SlurpError> {
-        let mut global_variables = Vec::new();
-        let mut rng_nodes = Vec::new();
-        let mut copula_nodes = Vec::new();
-        let mut sips = Vec::new();
+    /// The `sipkit` block: format, provenance, trial window, and the
+    /// group plan.
+    fn sipkit_block(&self) -> SipkitJson {
+        SipkitJson {
+            format: SLURP_FORMAT.to_string(),
+            provenance: self.provenance.clone(),
+            first_counter: self.first_counter,
+            groups: self
+                .groups
+                .iter()
+                .map(|g| SipkitGroupJson {
+                    name: g.name.clone(),
+                    marginals: g.marginals.iter().map(|m| m.name.clone()).collect(),
+                })
+                .collect(),
+        }
+    }
 
+    /// Bundle JSON without the `sipkit` block (added by `to_json`).
+    fn to_bundle_json(&self) -> Result<BundleJson, SlurpError> {
+        let mut parts = BundleParts::default();
         for group in &self.groups {
-            let dim_names: Vec<String> = group.marginals.iter().map(|m| m.name.clone()).collect();
-            let rngs: Vec<String> = (0..group.marginals.len())
-                .map(|i| rng_name(&group.name, i))
-                .collect();
-            for (i, rng) in rngs.iter().enumerate() {
-                rng_nodes.push(RngJson {
-                    name: rng.clone(),
-                    function: "HDR_2_0".to_string(),
-                    arguments: serde_json::json!({
-                        "counter": "PM_Index",
-                        "entity": group.seeds.entity,
-                        "varId": group.seeds.var_id + i as u32,
-                        "seed3": group.seeds.seed3,
-                        "seed4": group.seeds.seed4,
-                    }),
-                });
-            }
-            match &group.correlation {
-                Some(matrix) => {
-                    global_variables.push(GlobalVarJson {
-                        name: matrix_name(&group.name),
-                        value: matrix_to_sparse(matrix, &dim_names),
-                    });
-                    let layers: Vec<String> = (0..group.marginals.len())
-                        .map(|i| layer_name(&group.name, i))
-                        .collect();
-                    copula_nodes.push(CopulaJson {
-                        name: group.name.clone(),
-                        function: "GaussianCopula".to_string(),
-                        arguments: serde_json::json!({
-                            "correlationMatrix": {
-                                "type": "globalVariables",
-                                "value": matrix_name(&group.name),
-                            },
-                            "rng": rngs,
-                        }),
-                        copula_layer: layers.clone(),
-                    });
-                    for (i, m) in group.marginals.iter().enumerate() {
-                        sips.push(self.metalog_sip_json(
-                            group,
-                            i,
-                            m,
-                            SipRefJson {
-                                source: "copula".to_string(),
-                                name: group.name.clone(),
-                                copula_layer: Some(layers[i].clone()),
-                            },
-                        )?);
-                    }
-                }
-                None => {
-                    for (i, m) in group.marginals.iter().enumerate() {
-                        sips.push(self.metalog_sip_json(
-                            group,
-                            i,
-                            m,
-                            SipRefJson {
-                                source: "rng".to_string(),
-                                name: rngs[i].clone(),
-                                copula_layer: None,
-                            },
-                        )?);
-                    }
-                }
-            }
+            parts.add_group(self, group)?;
         }
-
         if !self.stored.is_empty() {
-            rng_nodes.push(RngJson {
-                name: "indexRng".to_string(),
-                function: "Index".to_string(),
-                arguments: serde_json::json!({ "counter": "PM_Index" }),
-            });
-            for s in &self.stored {
-                sips.push(SipJson {
-                    name: s.name.clone(),
-                    environment: None,
-                    ref_: SipRefJson {
-                        source: "rng".to_string(),
-                        name: "indexRng".to_string(),
-                        copula_layer: None,
-                    },
-                    function: "SIP_Array".to_string(),
-                    rounding: None,
-                    arguments: serde_json::json!({
-                        "type": "array",
-                        "value": s.trials,
-                    }),
-                    metadata: Some(serde_json::json!({
-                        "coherenceId": coherence_hex(s.coherence),
-                    })),
-                });
-            }
+            parts.add_stored(&self.stored);
         }
-
-        let sipkit = if include_sipkit {
-            Some(SipkitJson {
-                format: SLURP_FORMAT.to_string(),
-                provenance: self.provenance.clone(),
-                first_counter: self.first_counter,
-                groups: self
-                    .groups
-                    .iter()
-                    .map(|g| SipkitGroupJson {
-                        name: g.name.clone(),
-                        marginals: g.marginals.iter().map(|m| m.name.clone()).collect(),
-                    })
-                    .collect(),
-            })
-        } else {
-            None
-        };
-
         Ok(BundleJson {
             name: self.name.clone(),
             object_type: Some("sipModel".to_string()),
@@ -997,14 +904,41 @@ impl Slurp {
             date_created: Some(self.provenance.retrieved.clone()),
             provenance: Some(self.provenance.as_string()),
             pm_trials: Some(self.trials),
-            global_variables,
+            global_variables: parts.global_variables,
             u01: U01Json {
-                rng: rng_nodes,
-                copula: copula_nodes,
+                rng: parts.rng_nodes,
+                copula: parts.copula_nodes,
             },
-            sips,
-            sipkit,
+            sips: parts.sips,
+            sipkit: None,
         })
+    }
+
+    /// One SIP node per marginal: copula refs (with layers) for coupled
+    /// groups, rng refs for direct groups.
+    fn build_sip_nodes(
+        &self,
+        group: &SlurpGroup,
+        rng_names: &[String],
+        layers: Option<&[String]>,
+    ) -> Result<Vec<SipJson>, SlurpError> {
+        let mut sips = Vec::with_capacity(group.marginals.len());
+        for (i, m) in group.marginals.iter().enumerate() {
+            let ref_ = match layers {
+                Some(layers) => SipRefJson {
+                    source: "copula".to_string(),
+                    name: group.name.clone(),
+                    copula_layer: Some(layers[i].clone()),
+                },
+                None => SipRefJson {
+                    source: "rng".to_string(),
+                    name: rng_names[i].clone(),
+                    copula_layer: None,
+                },
+            };
+            sips.push(self.metalog_sip_json(group, i, m, ref_)?);
+        }
+        Ok(sips)
     }
 
     fn metalog_sip_json(
@@ -1034,6 +968,128 @@ impl Slurp {
             })),
         })
     }
+}
+
+/// The JSON nodes of a bundle, accumulated group by group.
+#[derive(Default)]
+struct BundleParts {
+    global_variables: Vec<GlobalVarJson>,
+    rng_nodes: Vec<RngJson>,
+    copula_nodes: Vec<CopulaJson>,
+    sips: Vec<SipJson>,
+}
+
+impl BundleParts {
+    fn add_group(&mut self, slurp: &Slurp, group: &SlurpGroup) -> Result<(), SlurpError> {
+        let rng_nodes = build_rng_nodes(group);
+        let rng_names: Vec<String> = rng_nodes.iter().map(|r| r.name.clone()).collect();
+        let (global_var, copula_node, layers) = build_copula_nodes(group, &rng_names);
+        let sips = slurp.build_sip_nodes(group, &rng_names, layers.as_deref())?;
+        self.rng_nodes.extend(rng_nodes);
+        if let Some(gv) = global_var {
+            self.global_variables.push(gv);
+        }
+        if let Some(cn) = copula_node {
+            self.copula_nodes.push(cn);
+        }
+        self.sips.extend(sips);
+        Ok(())
+    }
+
+    fn add_stored(&mut self, stored: &[StoredSip]) {
+        let (index_rng, sips) = build_stored_nodes(stored);
+        self.rng_nodes.push(index_rng);
+        self.sips.extend(sips);
+    }
+}
+
+/// One HDR rng node per dimension of the group.
+fn build_rng_nodes(group: &SlurpGroup) -> Vec<RngJson> {
+    (0..group.marginals.len())
+        .map(|i| RngJson {
+            name: rng_name(&group.name, i),
+            function: "HDR_2_0".to_string(),
+            arguments: serde_json::json!({
+                "counter": "PM_Index",
+                "entity": group.seeds.entity,
+                "varId": group.seeds.var_id + i as u32,
+                "seed3": group.seeds.seed3,
+                "seed4": group.seeds.seed4,
+            }),
+        })
+        .collect()
+}
+
+/// The copula node and its correlation global variable for a coupled
+/// group, plus the copula layer names — all `None` for a direct-draw
+/// group.
+fn build_copula_nodes(
+    group: &SlurpGroup,
+    rng_names: &[String],
+) -> (
+    Option<GlobalVarJson>,
+    Option<CopulaJson>,
+    Option<Vec<String>>,
+) {
+    match &group.correlation {
+        Some(matrix) => {
+            let dim_names: Vec<String> = group.marginals.iter().map(|m| m.name.clone()).collect();
+            let layers: Vec<String> = (0..group.marginals.len())
+                .map(|i| layer_name(&group.name, i))
+                .collect();
+            (
+                Some(GlobalVarJson {
+                    name: matrix_name(&group.name),
+                    value: matrix_to_sparse(matrix, &dim_names),
+                }),
+                Some(CopulaJson {
+                    name: group.name.clone(),
+                    function: "GaussianCopula".to_string(),
+                    arguments: serde_json::json!({
+                        "correlationMatrix": {
+                            "type": "globalVariables",
+                            "value": matrix_name(&group.name),
+                        },
+                        "rng": rng_names,
+                    }),
+                    copula_layer: layers.clone(),
+                }),
+                Some(layers),
+            )
+        }
+        None => (None, None, None),
+    }
+}
+
+/// The `Index` rng node plus one `SIP_Array` node per stored SIP.
+fn build_stored_nodes(stored: &[StoredSip]) -> (RngJson, Vec<SipJson>) {
+    let rng = RngJson {
+        name: "indexRng".to_string(),
+        function: "Index".to_string(),
+        arguments: serde_json::json!({ "counter": "PM_Index" }),
+    };
+    let sips = stored
+        .iter()
+        .map(|s| SipJson {
+            name: s.name.clone(),
+            environment: None,
+            ref_: SipRefJson {
+                source: "rng".to_string(),
+                name: "indexRng".to_string(),
+                copula_layer: None,
+            },
+            function: "SIP_Array".to_string(),
+            rounding: None,
+            arguments: serde_json::json!({
+                "type": "array",
+                "value": s.trials,
+            }),
+            metadata: Some(serde_json::json!({
+                "coherenceId": coherence_hex(s.coherence),
+            })),
+        })
+        .collect();
+    (rng, sips)
 }
 
 // ---------------------------------------------------------------------------
