@@ -272,15 +272,21 @@ pub struct Sip {
 }
 
 impl Sip {
-    /// Attach `coherence` to raw trials (the stored-array path), rejecting
-    /// NaN, infinity, or an empty array with a typed error.
-    pub fn new(trials: Vec<f64>, coherence: CoherenceId) -> Result<Self, SipError> {
+    /// Validate trial data without constructing: non-empty, all finite.
+    pub(crate) fn validate_trials(trials: &[f64]) -> Result<(), SipError> {
         if trials.is_empty() {
             return Err(SipError::Empty);
         }
         if let Some((index, &value)) = trials.iter().enumerate().find(|(_, v)| !v.is_finite()) {
             return Err(SipError::NonFinite { index, value });
         }
+        Ok(())
+    }
+
+    /// Attach `coherence` to raw trials (the stored-array path), rejecting
+    /// NaN, infinity, or an empty array with a typed error.
+    pub fn new(trials: Vec<f64>, coherence: CoherenceId) -> Result<Self, SipError> {
+        Self::validate_trials(&trials)?;
         let mut sorted_trials = trials.clone();
         sorted_trials.sort_by(|a, b| a.partial_cmp(b).expect("trials are finite"));
         Ok(Self {

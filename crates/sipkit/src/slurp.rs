@@ -326,7 +326,7 @@ impl StoredSip {
         if name.is_empty() {
             return Err(malformed("stored SIP name must be non-empty"));
         }
-        Sip::new(trials.clone(), coherence)?;
+        Sip::validate_trials(&trials)?;
         Ok(Self {
             name,
             trials,
