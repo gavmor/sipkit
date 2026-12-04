@@ -73,8 +73,13 @@ impl std::error::Error for FitError {}
 /// Solve `L Lᵀ a = b` for `a`, where `L` is a lower-triangular Cholesky
 /// factor. A zero diagonal means the normal equations are singular.
 fn solve_cholesky(l: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, FitError> {
+    let z = forward_substitute(l, b)?;
+    back_substitute(l, &z)
+}
+
+/// Forward substitution: solve `L z = b` for `z`.
+fn forward_substitute(l: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, FitError> {
     let n = b.len();
-    // Forward substitution: L z = b.
     let mut z = vec![0.0; n];
     for i in 0..n {
         if l[i][i] == 0.0 {
@@ -86,7 +91,13 @@ fn solve_cholesky(l: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, FitError> {
         }
         z[i] = s / l[i][i];
     }
-    // Back substitution: Lᵀ a = z.
+    Ok(z)
+}
+
+/// Back substitution: solve `Lᵀ a = z` for `a`. Only called after
+/// forward substitution has verified every diagonal is non-zero.
+fn back_substitute(l: &[Vec<f64>], z: &[f64]) -> Result<Vec<f64>, FitError> {
+    let n = z.len();
     let mut a = vec![0.0; n];
     for i in (0..n).rev() {
         let mut s = z[i];
@@ -96,6 +107,50 @@ fn solve_cholesky(l: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, FitError> {
         a[i] = s / l[i][i];
     }
     Ok(a)
+}
+
+/// Transform one value into the space the basis is fitted to (the
+/// inverse of `Metalog::quantile` for the bounds); errors on
+/// out-of-bounds or non-finite results.
+fn transform_value(bounds: MetalogBounds, x: f64, index: usize) -> Result<f64, FitError> {
+    let t = match bounds {
+        MetalogBounds::Unbounded => x,
+        MetalogBounds::Lower(lower) => {
+            if x <= lower {
+                return Err(FitError::ValueOutsideBounds { index, value: x });
+            }
+            (x - lower).ln()
+        }
+        MetalogBounds::Upper(upper) => {
+            if x >= upper {
+                return Err(FitError::ValueOutsideBounds { index, value: x });
+            }
+            -(upper - x).ln()
+        }
+        MetalogBounds::Bounded { lower, upper } => {
+            if x <= lower || x >= upper {
+                return Err(FitError::ValueOutsideBounds { index, value: x });
+            }
+            ((x - lower) / (upper - x)).ln()
+        }
+    };
+    if !t.is_finite() {
+        return Err(FitError::ValueOutsideBounds { index, value: x });
+    }
+    Ok(t)
+}
+
+/// Duplicated probabilities would put two identical rows in the design.
+fn check_unique_probabilities(points: &[(f64, f64)]) -> Result<(), FitError> {
+    let mut ys: Vec<f64> = points.iter().map(|p| p.0).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).expect("probabilities are finite"));
+    for w in ys.windows(2) {
+        if w[0] == w[1] {
+            let index = points.iter().position(|p| p.0 == w[0]).unwrap_or(0);
+            return Err(FitError::DuplicateProbability { index, value: w[0] });
+        }
+    }
+    Ok(())
 }
 
 /// Fit a Metalog to quantile points by linear least squares on the metalog
@@ -147,42 +202,10 @@ pub fn fit_from_quantiles(
         if !x.is_finite() {
             return Err(FitError::NonFiniteValue { index: i, value: x });
         }
-        let t = match bounds {
-            MetalogBounds::Unbounded => x,
-            MetalogBounds::Lower(lower) => {
-                if x <= lower {
-                    return Err(FitError::ValueOutsideBounds { index: i, value: x });
-                }
-                (x - lower).ln()
-            }
-            MetalogBounds::Upper(upper) => {
-                if x >= upper {
-                    return Err(FitError::ValueOutsideBounds { index: i, value: x });
-                }
-                -(upper - x).ln()
-            }
-            MetalogBounds::Bounded { lower, upper } => {
-                if x <= lower || x >= upper {
-                    return Err(FitError::ValueOutsideBounds { index: i, value: x });
-                }
-                ((x - lower) / (upper - x)).ln()
-            }
-        };
-        if !t.is_finite() {
-            return Err(FitError::ValueOutsideBounds { index: i, value: x });
-        }
-        targets.push(t);
+        targets.push(transform_value(bounds, x, i)?);
     }
 
-    // Duplicated probabilities would put two identical rows in the design.
-    let mut ys: Vec<f64> = points.iter().map(|p| p.0).collect();
-    ys.sort_by(|a, b| a.partial_cmp(b).expect("probabilities are finite"));
-    for w in ys.windows(2) {
-        if w[0] == w[1] {
-            let index = points.iter().position(|p| p.0 == w[0]).unwrap_or(0);
-            return Err(FitError::DuplicateProbability { index, value: w[0] });
-        }
-    }
+    check_unique_probabilities(points)?;
 
     // Normal equations: A = XᵀX, b = Xᵀt.
     let k = terms;
