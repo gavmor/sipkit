@@ -382,10 +382,10 @@ impl Slurp {
                 "first_counter must be >= 1 (PM_Index is 1-based)",
             ));
         }
-        if first_counter as u64 + trials as u64 - 1 > MAX_SEED as u64 {
+        let window_end = first_counter as u64 + trials as u64 - 1;
+        if window_end > MAX_SEED as u64 {
             return Err(malformed(format!(
-                "trial window {first_counter}..{} exceeds MAX_SEED",
-                first_counter as u64 + trials as u64 - 1
+                "trial window {first_counter}..{window_end} exceeds MAX_SEED",
             )));
         }
         if groups.is_empty() && stored.is_empty() {
@@ -393,49 +393,8 @@ impl Slurp {
                 "bundle must have at least one group or stored SIP",
             ));
         }
-        // Names must be unambiguous where they are used as keys:
-        // group names among groups (lookup by name), marginal and
-        // stored names among draw outputs (one map). A group may share
-        // its name with its single marginal — import does exactly that
-        // (a singleton direct group named after its SIP) — because the
-        // group name never appears as a draw key.
-        let mut group_names: HashSet<&str> = HashSet::new();
-        let mut sip_names: HashSet<&str> = HashSet::new();
-        for g in &groups {
-            if !group_names.insert(g.name.as_str()) {
-                return Err(malformed(format!("duplicate group name \"{}\"", g.name)));
-            }
-            for m in &g.marginals {
-                if !sip_names.insert(m.name.as_str()) {
-                    return Err(malformed(format!("duplicate SIP name \"{}\"", m.name)));
-                }
-            }
-        }
-        for s in &stored {
-            if !sip_names.insert(s.name.as_str()) {
-                return Err(malformed(format!("duplicate SIP name \"{}\"", s.name)));
-            }
-        }
-        // Duplicate seed sets: same (entity, seed3, seed4) with
-        // overlapping var_id ranges draw identical uniforms.
-        for i in 0..groups.len() {
-            for j in (i + 1)..groups.len() {
-                let (a, b) = (&groups[i], &groups[j]);
-                if a.seeds.entity == b.seeds.entity
-                    && a.seeds.seed3 == b.seeds.seed3
-                    && a.seeds.seed4 == b.seeds.seed4
-                {
-                    let (a0, a1) = a.var_id_range();
-                    let (b0, b1) = b.var_id_range();
-                    if a0 < b1 && b0 < a1 {
-                        return Err(SlurpError::DuplicateSeedSet {
-                            first: a.name.clone(),
-                            second: b.name.clone(),
-                        });
-                    }
-                }
-            }
-        }
+        check_unique_names(&groups, &stored)?;
+        check_no_duplicate_seed_sets(&groups)?;
         Ok(Self {
             name,
             version,
@@ -499,6 +458,56 @@ impl Slurp {
             })?;
         group_marginal_id(g, dim, self.first_counter)
     }
+}
+
+/// Names must be unambiguous where they are used as keys: group names
+/// among groups (lookup by name), marginal and stored names among draw
+/// outputs (one map). A group may share its name with its single
+/// marginal — import does exactly that (a singleton direct group named
+/// after its SIP) — because the group name never appears as a draw key.
+fn check_unique_names(groups: &[SlurpGroup], stored: &[StoredSip]) -> Result<(), SlurpError> {
+    let mut group_names: HashSet<&str> = HashSet::new();
+    let mut sip_names: HashSet<&str> = HashSet::new();
+    for g in groups {
+        if !group_names.insert(g.name.as_str()) {
+            return Err(malformed(format!("duplicate group name \"{}\"", g.name)));
+        }
+        for m in &g.marginals {
+            if !sip_names.insert(m.name.as_str()) {
+                return Err(malformed(format!("duplicate SIP name \"{}\"", m.name)));
+            }
+        }
+    }
+    for s in stored {
+        if !sip_names.insert(s.name.as_str()) {
+            return Err(malformed(format!("duplicate SIP name \"{}\"", s.name)));
+        }
+    }
+    Ok(())
+}
+
+/// Duplicate seed sets: same (entity, seed3, seed4) with overlapping
+/// var_id ranges draw identical uniforms.
+fn check_no_duplicate_seed_sets(groups: &[SlurpGroup]) -> Result<(), SlurpError> {
+    for i in 0..groups.len() {
+        for j in (i + 1)..groups.len() {
+            let (a, b) = (&groups[i], &groups[j]);
+            if a.seeds.entity == b.seeds.entity
+                && a.seeds.seed3 == b.seeds.seed3
+                && a.seeds.seed4 == b.seeds.seed4
+            {
+                let (a0, a1) = a.var_id_range();
+                let (b0, b1) = b.var_id_range();
+                if a0 < b1 && b0 < a1 {
+                    return Err(SlurpError::DuplicateSeedSet {
+                        first: a.name.clone(),
+                        second: b.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_seeds(seeds: &HdrSeeds) -> Result<(), SlurpError> {
