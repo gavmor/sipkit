@@ -516,9 +516,30 @@ mod tests {
         }
     }
 
+    /// A fresh stored id for tests (unwraps the fallible mint).
+    fn fresh_id() -> CoherenceId {
+        CoherenceId::fresh_stored().unwrap()
+    }
+
+    /// P10/P90 of a seeded 10k-trial draw match the Metalog quantiles
+    /// within 0.15 (~4.5 SE; see the tolerance math on
+    /// metalog_draw_p10_p90_match_quantiles). `what` names the draw in
+    /// failure messages.
+    fn assert_p10_p90_within(sip: &Sip, m: &Metalog, what: &str) {
+        for p in [0.10, 0.90] {
+            let got = sip.percentile(p).unwrap();
+            let want = m.quantile(p);
+            assert!(
+                (got - want).abs() < 0.15,
+                "{what} P{}: empirical {got}, Metalog quantile {want}",
+                (p * 100.0) as u32
+            );
+        }
+    }
+
     #[test]
     fn new_accepts_finite_trials() {
-        let id = CoherenceId::fresh_stored().unwrap();
+        let id = fresh_id();
         let sip = Sip::new(vec![1.0, -2.5, 3.0], id).unwrap();
         assert_eq!(sip.trial_count(), 3);
         assert_eq!(sip.trials(), &[1.0, -2.5, 3.0]);
@@ -528,7 +549,7 @@ mod tests {
     #[test]
     fn new_rejects_nan() {
         // NaN != NaN, so match the variant instead of asserting equality.
-        let err = Sip::new(vec![1.0, f64::NAN], CoherenceId::fresh_stored().unwrap()).unwrap_err();
+        let err = Sip::new(vec![1.0, f64::NAN], fresh_id()).unwrap_err();
         assert!(
             matches!(err, SipError::NonFinite { index: 1, value } if value.is_nan()),
             "got {err:?}"
@@ -538,14 +559,14 @@ mod tests {
     #[test]
     fn new_rejects_infinite() {
         for value in [f64::INFINITY, f64::NEG_INFINITY] {
-            let err = Sip::new(vec![value], CoherenceId::fresh_stored().unwrap()).unwrap_err();
+            let err = Sip::new(vec![value], fresh_id()).unwrap_err();
             assert_eq!(err, SipError::NonFinite { index: 0, value });
         }
     }
 
     #[test]
     fn new_rejects_empty() {
-        let err = Sip::new(vec![], CoherenceId::fresh_stored().unwrap()).unwrap_err();
+        let err = Sip::new(vec![], fresh_id()).unwrap_err();
         assert_eq!(err, SipError::Empty);
     }
 
@@ -562,15 +583,7 @@ mod tests {
         let m = logistic();
         let sip = Sip::draw(&m, &seeds(1956), 1, 10_000).unwrap();
         assert_eq!(sip.trial_count(), 10_000);
-        for p in [0.10, 0.90] {
-            let got = sip.percentile(p).unwrap();
-            let want = m.quantile(p);
-            assert!(
-                (got - want).abs() < 0.15,
-                "P{}: empirical {got}, Metalog quantile {want}",
-                (p * 100.0) as u32
-            );
-        }
+        assert_p10_p90_within(&sip, &m, "draw");
     }
 
     #[test]
@@ -583,13 +596,7 @@ mod tests {
         .unwrap();
         for dim in 0..2 {
             let sip = Sip::draw_copula(&copula, dim, &seeds(1956), 1, 10_000).unwrap();
-            for p in [0.10, 0.90] {
-                assert!(
-                    (sip.percentile(p).unwrap() - m.quantile(p)).abs() < 0.15,
-                    "dim {dim} P{} off",
-                    (p * 100.0) as u32
-                );
-            }
+            assert_p10_p90_within(&sip, &m, &format!("dim {dim}"));
         }
     }
 
@@ -694,7 +701,7 @@ mod tests {
     /// diagnostics for reordering, not the id.
     #[test]
     fn resorted_column_keeps_id() {
-        let id = CoherenceId::fresh_stored().unwrap();
+        let id = fresh_id();
         let original = Sip::new(vec![3.0, 1.0, 2.0], id).unwrap();
         let resorted = Sip::new(vec![1.0, 2.0, 3.0], id).unwrap();
         assert_eq!(original.coherence(), resorted.coherence());
@@ -702,10 +709,7 @@ mod tests {
 
     #[test]
     fn fresh_stored_ids_are_unique() {
-        assert_ne!(
-            CoherenceId::fresh_stored().unwrap(),
-            CoherenceId::fresh_stored().unwrap()
-        );
+        assert_ne!(fresh_id(), fresh_id());
     }
 
     #[test]
@@ -717,11 +721,7 @@ mod tests {
 
     #[test]
     fn percentile_nearest_rank() {
-        let sip = Sip::new(
-            vec![5.0, 1.0, 3.0, 2.0, 4.0],
-            CoherenceId::fresh_stored().unwrap(),
-        )
-        .unwrap();
+        let sip = Sip::new(vec![5.0, 1.0, 3.0, 2.0, 4.0], fresh_id()).unwrap();
         assert_eq!(sip.percentile(0.10).unwrap(), 1.0);
         assert_eq!(sip.percentile(0.50).unwrap(), 3.0);
         assert_eq!(sip.percentile(0.90).unwrap(), 5.0);
