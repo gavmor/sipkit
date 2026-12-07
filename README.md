@@ -8,7 +8,7 @@ A kernel for the [SIPmath 3.1 Standard](https://www.probabilitymanagement.org/s/
 | `crates/sipkit-wasm` | Rust → WASM | `wasm-bindgen` exports of the kernel |
 | `packages/wasm` | JS (generated) | `@gavmor/sipkit-wasm`: built from `crates/sipkit-wasm` into `pkg/` (not published) |
 | `packages/core` | TypeScript | `@gavmor/sipkit-core`: thin orchestration shell — Zod validation of SIPmath JSON models, batch evaluation over `@gavmor/sipkit-wasm` |
-| `lean` | Lean 4 + Mathlib | Proofs: logit derivative/monotonicity, 2-term Metalog monotonicity |
+| `lean` | Lean 4 + Mathlib | Proofs: one module per kernel module in `lean/SipkitProofs/` — each header labels what is proven, what is a stated spec, and what stays test-pinned. Workflow: `CONTRIBUTING.md` (Lean-driven development). |
 | `fixtures` | JSON | Shared test vectors every implementation must reproduce |
 
 ## Toolchain
