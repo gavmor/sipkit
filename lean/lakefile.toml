@@ -9,3 +9,7 @@ rev = "v4.35.0"
 
 [[lean_lib]]
 name = "SipkitProofs"
+
+[[lean_exe]]
+name = "hdr-fixture"
+root = "HdrFixture"

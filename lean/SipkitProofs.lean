@@ -7,3 +7,4 @@ public import SipkitProofs.Rank
 public import SipkitProofs.Normal
 public import SipkitProofs.Sip
 public import SipkitProofs.Lookup
+public import SipkitProofs.Hdr
