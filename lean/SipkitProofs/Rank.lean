@@ -27,11 +27,13 @@ correlation, while Pearson is attenuated by skewed marginals.
 
 ## Stated specification (tested, not proven here)
 
-- The Gaussian-copula identity `Spearman = (6/π)·asin(ρ/2)` is
-  bivariate-normal rank-correlation theory, out of reach here. It is stated
-  as the value `gaussianImpliedSpearman ρ` that the Rust acceptance test
-  checks the recomputed Spearman against (ρ = 0.5 → ≈ 0.4826, tolerance
-  ±0.05, `rank.rs` test `gaussian_copula_pair_matches_implied_spearman`).
+- The Gaussian-copula identity `Spearman = (6/π)·asin(ρ/2)` is a genuine
+  theorem, deferred as a scoping choice, not because it is unprovable: it
+  needs bivariate-normal orthant probabilities, which Mathlib does not have
+  in ready form. It is stated as the value `gaussianImpliedSpearman ρ`
+  that the Rust acceptance test checks the recomputed Spearman against
+  (ρ = 0.5 → ≈ 0.4826, tolerance ±0.05, `rank.rs` test
+  `gaussian_copula_pair_matches_implied_spearman`).
 - The diagnostic-not-proof limit: Spearman cannot show row alignment or
   that two SIPs came from the same run (`rank.rs` docs).
 
