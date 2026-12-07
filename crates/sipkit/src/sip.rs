@@ -86,7 +86,6 @@ use std::fmt;
 
 use sha2::{Digest, Sha256};
 
-use crate::content_hash::{ContentHash, hash_trials};
 use crate::copula::{CopulaError, GaussianCopula};
 use crate::hdr::{HdrError, HdrSeeds, hdr_fill};
 use crate::metalog::Metalog;
@@ -415,16 +414,6 @@ impl Sip {
     /// The coherent set this SIP belongs to.
     pub fn coherence(&self) -> CoherenceId {
         self.coherence
-    }
-
-    /// The content hash of this SIP's trials (#15): a SHA-256 digest
-    /// of the canonical trial bytes — trial count and each trial
-    /// exactly, in trial order. The hash covers the trials only, not
-    /// the coherence id (see the `content_hash` module docs). It shows
-    /// a copy is unmodified; it does NOT show row alignment, "same
-    /// run", or coherence.
-    pub fn content_hash(&self) -> ContentHash {
-        hash_trials(&self.trials)
     }
 
     /// Empirical percentile by nearest-rank on the sorted trials (cached
