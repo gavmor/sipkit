@@ -41,6 +41,9 @@ Rust code. The link is the spec above: Rust implements the factor
 whose algebra is proven here.
 -/
 
+
+@[expose] public section
+
 namespace SipkitProofs
 
 open Matrix Finset

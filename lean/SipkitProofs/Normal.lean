@@ -38,6 +38,9 @@ AS 241 rational approximation (`distrs::Normal::ppf`).
   the object the Rust CDF computes.
 -/
 
+
+@[expose] public section
+
 open MeasureTheory Measure Set Filter ProbabilityTheory
 
 open scoped Topology

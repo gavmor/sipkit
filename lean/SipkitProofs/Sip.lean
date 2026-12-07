@@ -47,6 +47,9 @@ trials.
   floating-point `ceil` — the Lean rank uses `Nat.ceil` on exact reals.
 -/
 
+
+@[expose] public section
+
 namespace SipkitProofs
 
 /-- Opaque coherence-id label. See the module header: the SHA-256

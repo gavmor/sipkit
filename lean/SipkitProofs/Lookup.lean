@@ -36,6 +36,9 @@ above every cutoff takes the last value. `u` outside `[0, 1]` yields NaN.
   is a Rust-test property.
 -/
 
+
+@[expose] public section
+
 namespace SipkitProofs
 
 /-- The core recursion of `eval_discrete_lookup`, without the `[0, 1]`
