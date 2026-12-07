@@ -90,6 +90,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::content_hash::{
+    ContentHash, DOMAIN as CONTENT_DOMAIN, digest, push_correlation, push_metalog, push_str,
+    push_u32, push_u64,
+};
 use crate::copula::{CopulaError, GaussianCopula};
 use crate::hdr::{HdrError, HdrSeeds, MAX_SEED, check_seeds as hdr_check_seeds};
 use crate::metalog::{Metalog, MetalogBounds, MetalogError};
@@ -408,6 +412,49 @@ impl Slurp {
             groups,
             stored,
         })
+    }
+
+    /// The content hash of this bundle (#15): a manifest hash over
+    /// the name, version, trial count, and first counter, then, in
+    /// order, each group's parameters (name, HDR seed set, correlation
+    /// matrix or "none", each marginal's name, Metalog coefficients,
+    /// and bounds) and each stored SIP (name, the content hash of its
+    /// trials, and its persisted coherence id). The manifest hashes
+    /// the virtual library's *parameters*, not drawn trials. Provenance
+    /// is excluded (retrieval metadata, not content). See the
+    /// `content_hash` module docs for the canonicalization rule and
+    /// for what a hash does not prove.
+    pub fn content_hash(&self) -> ContentHash {
+        let mut b = Vec::new();
+        b.extend_from_slice(CONTENT_DOMAIN);
+        b.extend_from_slice(b"slurp\0");
+        push_str(&mut b, &self.name);
+        push_str(&mut b, &self.version);
+        push_u64(&mut b, self.trials as u64);
+        push_u32(&mut b, self.first_counter);
+        push_u64(&mut b, self.groups.len() as u64);
+        for group in &self.groups {
+            push_str(&mut b, &group.name);
+            push_u32(&mut b, group.seeds.entity);
+            push_u32(&mut b, group.seeds.var_id);
+            push_u32(&mut b, group.seeds.seed3);
+            push_u32(&mut b, group.seeds.seed4);
+            push_correlation(&mut b, group.correlation.as_deref());
+            push_u64(&mut b, group.marginals.len() as u64);
+            for marginal in &group.marginals {
+                push_str(&mut b, &marginal.name);
+                push_metalog(&mut b, &marginal.metalog);
+            }
+        }
+        push_u64(&mut b, self.stored.len() as u64);
+        for stored in &self.stored {
+            push_str(&mut b, &stored.name);
+            // Fixed-length digests need no length prefix: the manifest
+            // commits to the trials through their hash.
+            b.extend_from_slice(crate::content_hash::hash_trials(&stored.trials).as_bytes());
+            b.extend_from_slice(stored.coherence.as_bytes());
+        }
+        digest(&b)
     }
 
     /// Draw every SIP in the bundle: each group's marginals in order,
