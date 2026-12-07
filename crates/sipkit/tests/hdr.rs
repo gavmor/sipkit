@@ -2,7 +2,9 @@ use sipkit::hdr::{HdrError, HdrSeeds, MAX_SEED, hdr_fill, hdr_uniform};
 use std::path::Path;
 
 fn load_fixture(name: &str) -> (HdrSeeds, Vec<(u32, f64)>) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(name);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name);
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let seed = |k: &str| json["seeds"][k].as_u64().unwrap() as u32;
