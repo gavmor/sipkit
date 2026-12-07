@@ -9,3 +9,4 @@ public import SipkitProofs.Sip
 public import SipkitProofs.Lookup
 public import SipkitProofs.Hdr
 public import SipkitProofs.Slurp
+public import SipkitProofs.NormalAS241
