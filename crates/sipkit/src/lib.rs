@@ -7,5 +7,6 @@ pub mod hdr;
 pub mod lookup;
 pub mod metalog;
 pub mod normal;
+pub mod rank;
 pub mod sip;
 pub mod slurp;

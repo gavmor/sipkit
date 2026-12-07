@@ -9,6 +9,7 @@
 
 use sipkit::hdr::HdrSeeds;
 use sipkit::metalog::{Metalog, MetalogBounds};
+use sipkit::rank::spearman;
 use sipkit::sip::CoherenceId;
 use sipkit::slurp::{DrawnSip, NamedMetalog, Provenance, Slurp, SlurpError, SlurpGroup, StoredSip};
 use std::collections::HashMap;
@@ -101,27 +102,6 @@ fn assert_bit_equal(a: &[f64], b: &[f64]) {
     }
 }
 
-/// Average ranks (ties averaged); the trials are continuous, so ties
-/// are not expected, but the average handles them if they occur.
-fn ranks(xs: &[f64]) -> Vec<f64> {
-    let mut idx: Vec<usize> = (0..xs.len()).collect();
-    idx.sort_by(|&a, &b| xs[a].partial_cmp(&xs[b]).unwrap());
-    let mut r = vec![0.0; xs.len()];
-    let mut i = 0;
-    while i < idx.len() {
-        let mut j = i;
-        while j + 1 < idx.len() && xs[idx[j + 1]] == xs[idx[i]] {
-            j += 1;
-        }
-        let avg = (i + j) as f64 / 2.0 + 1.0;
-        for k in i..=j {
-            r[idx[k]] = avg;
-        }
-        i = j + 1;
-    }
-    r
-}
-
 fn pearson(a: &[f64], b: &[f64]) -> f64 {
     let n = a.len() as f64;
     let ma = a.iter().sum::<f64>() / n;
@@ -173,13 +153,17 @@ fn empirical_correlation_about_half() {
     // Measured on this seed set: Spearman 0.4763, Pearson 0.4195.
     let slurp = test_slurp();
     let drawn = slurp.draw_group("sudan", 10_000).unwrap();
+    // Spearman via the kernel function (#16); the local average-rank
+    // helper it replaces is gone.
+    let need_sip = drawn.iter().find(|d| d.name == "need").unwrap();
+    let deaths_sip = drawn.iter().find(|d| d.name == "deaths").unwrap();
+    let spearman_value = spearman(&need_sip.sip, &deaths_sip.sip).unwrap();
+    assert!(
+        (spearman_value - 0.5).abs() <= 0.05,
+        "Spearman rho {spearman_value} outside 0.5 +- 0.05"
+    );
     let need = drawn_trials(&drawn, "need");
     let deaths = drawn_trials(&drawn, "deaths");
-    let spearman = pearson(&ranks(need), &ranks(deaths));
-    assert!(
-        (spearman - 0.5).abs() <= 0.05,
-        "Spearman rho {spearman} outside 0.5 +- 0.05"
-    );
     let pearson_value = pearson(need, deaths);
     assert!(pearson_value > 0.0, "Pearson {pearson_value} not > 0");
 }
