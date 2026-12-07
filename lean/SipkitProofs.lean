@@ -6,3 +6,4 @@ public import SipkitProofs.Copula
 public import SipkitProofs.Rank
 public import SipkitProofs.Normal
 public import SipkitProofs.Sip
+public import SipkitProofs.Lookup
