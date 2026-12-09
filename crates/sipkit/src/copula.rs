@@ -24,6 +24,7 @@ use std::fmt;
 use crate::hdr::{HdrError, HdrSeeds, hdr_uniform};
 use crate::metalog::Metalog;
 use crate::normal::{normal_cdf, normal_quantile};
+use sipkit_core::hdr::dim_seeds;
 
 /// Smallest pivot treated as exactly zero (semidefinite case).
 const PIVOT_TOL: f64 = 1e-12;
@@ -319,17 +320,8 @@ impl GaussianCopula {
     pub fn sample_uniforms(&self, counter: u32, seeds: &HdrSeeds) -> Result<Vec<f64>, CopulaError> {
         let mut uniforms = Vec::with_capacity(self.marginals.len());
         for i in 0..self.marginals.len() {
-            let dim_seeds = HdrSeeds {
-                var_id: seeds
-                    .var_id
-                    .checked_add(i as u32)
-                    .ok_or(HdrError::SeedOutOfRange {
-                        name: "var_id",
-                        value: u64::from(seeds.var_id) + i as u64,
-                    })?,
-                ..*seeds
-            };
-            uniforms.push(hdr_uniform(counter, &dim_seeds)?);
+            let dim = dim_seeds(seeds, i)?;
+            uniforms.push(hdr_uniform(counter, &dim)?);
         }
         correlated_uniforms(&self.factor, &uniforms)
     }

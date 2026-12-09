@@ -16,6 +16,9 @@ publish.workspace = true
 jsonschema = "0.28"
 
 [dependencies]
+# Integer-only core (HDR bit stream, seed sets, canonical byte plumbing):
+# dependency-free and float-free; re-exported through this crate's API.
+sipkit-core = { path = "../sipkit-core" }
 distrs = "0.2.3"
 libm = "0.2.16"
 # JSON save/load for Slurp bundles (#14): serde with derive, and

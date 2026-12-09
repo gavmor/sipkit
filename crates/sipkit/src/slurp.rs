@@ -95,9 +95,12 @@ use crate::content_hash::{
     push_u32, push_u64,
 };
 use crate::copula::{CopulaError, GaussianCopula};
-use crate::hdr::{HdrError, HdrSeeds, MAX_SEED, check_seeds as hdr_check_seeds};
+use crate::hdr::{HdrError, HdrSeeds, MAX_SEED};
 use crate::metalog::{Metalog, MetalogBounds, MetalogError};
-use crate::sip::{CoherenceId, Sip, SipError, hex_encode};
+use crate::sip::{CoherenceId, Sip, SipError};
+use sipkit_core::bytes::{hex_decode_32, hex_encode};
+use sipkit_core::hdr::check_seeds as hdr_check_seeds;
+use sipkit_core::seeds::{SeedSetMismatch, seed_sets_overlap, shared_seed_set};
 
 /// Bundle format identifier (see module docs). Unknown values are a
 /// typed error on load.
@@ -295,12 +298,6 @@ impl SlurpGroup {
             correlation,
             marginals,
         })
-    }
-
-    /// `var_id` interval this group draws from: `[var_id, var_id + dims)`.
-    fn var_id_range(&self) -> (u64, u64) {
-        let start = self.seeds.var_id as u64;
-        (start, start + self.marginals.len() as u64)
     }
 
     /// The copula for this group (when it has one).
@@ -543,18 +540,11 @@ fn check_no_duplicate_seed_sets(groups: &[SlurpGroup]) -> Result<(), SlurpError>
     for i in 0..groups.len() {
         for j in (i + 1)..groups.len() {
             let (a, b) = (&groups[i], &groups[j]);
-            if a.seeds.entity == b.seeds.entity
-                && a.seeds.seed3 == b.seeds.seed3
-                && a.seeds.seed4 == b.seeds.seed4
-            {
-                let (a0, a1) = a.var_id_range();
-                let (b0, b1) = b.var_id_range();
-                if a0 < b1 && b0 < a1 {
-                    return Err(SlurpError::DuplicateSeedSet {
-                        first: a.name.clone(),
-                        second: b.name.clone(),
-                    });
-                }
+            if seed_sets_overlap(&a.seeds, a.marginals.len(), &b.seeds, b.marginals.len()) {
+                return Err(SlurpError::DuplicateSeedSet {
+                    first: a.name.clone(),
+                    second: b.name.clone(),
+                });
             }
         }
     }
@@ -1997,37 +1987,6 @@ fn rng_seeds(name: &str, rngs: &HashMap<String, RngDef>) -> Result<HdrSeeds, Slu
     }
 }
 
-/// What a shared-seed-set check can find wrong with a dimension.
-enum SeedSetMismatch {
-    /// No dimensions at all.
-    Empty,
-    /// A dimension differs in entity/seed3/seed4.
-    DifferentSet,
-    /// Dimension `index` has a non-consecutive varId.
-    NonConsecutive { index: usize, got: u32, want: u32 },
-}
-
-/// The one seed set a dimension list shares: same (entity, seed3,
-/// seed4) with consecutive varIds in list order.
-fn shared_seed_set(seeds: &[HdrSeeds]) -> Result<HdrSeeds, SeedSetMismatch> {
-    let Some(first) = seeds.first() else {
-        return Err(SeedSetMismatch::Empty);
-    };
-    for (i, s) in seeds.iter().enumerate() {
-        if s.entity != first.entity || s.seed3 != first.seed3 || s.seed4 != first.seed4 {
-            return Err(SeedSetMismatch::DifferentSet);
-        }
-        if s.var_id != first.var_id + i as u32 {
-            return Err(SeedSetMismatch::NonConsecutive {
-                index: i,
-                got: s.var_id,
-                want: first.var_id + i as u32,
-            });
-        }
-    }
-    Ok(*first)
-}
-
 /// The one seed set a copula's dimensions share: same (entity, seed3,
 /// seed4) with consecutive varIds in rng-list order.
 fn shared_seeds(
@@ -2076,18 +2035,11 @@ fn coherence_hex(id: CoherenceId) -> String {
 }
 
 fn parse_coherence_hex(hex: &str, sip: &str) -> Result<CoherenceId, SlurpError> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 || !bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+    let Some(out) = hex_decode_32(hex) else {
         return Err(malformed(format!(
             "SIP \"{sip}\": coherenceId must be 64 hex characters"
         )));
-    }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        let hi = (bytes[2 * i] as char).to_digit(16).unwrap();
-        let lo = (bytes[2 * i + 1] as char).to_digit(16).unwrap();
-        out[i] = ((hi << 4) | lo) as u8;
-    }
+    };
     // Rebuild from the decoded bytes through the public constructor.
     Ok(CoherenceId::from_bytes(out))
 }
