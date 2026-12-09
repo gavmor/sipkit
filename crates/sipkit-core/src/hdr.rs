@@ -82,12 +82,20 @@ impl Offsets {
     /// Requires `counter <= MAX_SEED` and offsets built from in-range seeds.
     #[inline]
     pub fn bits(self, counter: u64) -> u64 {
-        let x1 = (counter * 2_499_997 + self.o1) % 7_450_589;
-        let t1 = ((K % (x1 * 4_658 + 7_450_581)) * 383) % 99_991;
-        let x2 = (counter * 2_246_527 + self.o2) % 7_450_987;
-        let t2 = ((K % (x2 * 7_580 + 7_560_584)) * 17_669) % 7_440_893;
-        ((t1 * 7_440_893 + t2) * 1_343) % (1 << 32)
+        bits_scalar(self.o1, self.o2, counter)
     }
+}
+
+/// [`Offsets::bits`] over plain scalars: Anneal's default (scalar) MIR profile
+/// admits this signature but not the `Offsets` struct receiver, so the
+/// machine-checked spec in `anneal/bits_scalar/` targets this function.
+#[inline]
+pub fn bits_scalar(o1: u64, o2: u64, counter: u64) -> u64 {
+    let x1 = (counter * 2_499_997 + o1) % 7_450_589;
+    let t1 = ((K % (x1 * 4_658 + 7_450_581)) * 383) % 99_991;
+    let x2 = (counter * 2_246_527 + o2) % 7_450_987;
+    let t2 = ((K % (x2 * 7_580 + 7_560_584)) * 17_669) % 7_440_893;
+    ((t1 * 7_440_893 + t2) * 1_343) % (1 << 32)
 }
 
 /// Raw 32-bit HDR output for one trial `counter`, after validating the counter and seeds.
