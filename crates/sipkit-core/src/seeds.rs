@@ -37,12 +37,23 @@ pub fn shared_seed_set(seeds: &[HdrSeeds]) -> Result<HdrSeeds, SeedSetMismatch> 
 /// with overlapping var_id ranges `[var_id, var_id + dims)`.
 pub fn seed_sets_overlap(a: &HdrSeeds, a_dims: usize, b: &HdrSeeds, b_dims: usize) -> bool {
     if a.entity == b.entity && a.seed3 == b.seed3 && a.seed4 == b.seed4 {
-        let a0 = a.var_id as u64;
-        let a1 = a0 + a_dims as u64;
-        let b0 = b.var_id as u64;
-        let b1 = b0 + b_dims as u64;
-        a0 < b1 && b0 < a1
+        var_ranges_overlap(a.var_id, a_dims as u64, b.var_id, b_dims as u64)
     } else {
         false
     }
+}
+
+/// Whether `[a_start, a_start + a_len)` and `[b_start, b_start + b_len)` share a value.
+///
+/// Plain scalars so Anneal's default MIR profile admits it (the struct/reference
+/// signature of [`seed_sets_overlap`] needs the experimental one); the spec in
+/// `anneal/var_ranges_overlap/` is machine-checked against this function. The end
+/// points are computed in `u64` and are exact while `start + len < 2^64`.
+#[inline]
+pub fn var_ranges_overlap(a_start: u32, a_len: u64, b_start: u32, b_len: u64) -> bool {
+    let a0 = a_start as u64;
+    let a1 = a0 + a_len;
+    let b0 = b_start as u64;
+    let b1 = b0 + b_len;
+    a0 < b1 && b0 < a1
 }
