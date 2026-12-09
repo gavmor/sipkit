@@ -90,39 +90,20 @@ use crate::content_hash::{ContentHash, hash_trials};
 use crate::copula::{CopulaError, GaussianCopula};
 use crate::hdr::{HdrError, HdrSeeds, hdr_fill};
 use crate::metalog::Metalog;
-
-/// Domain tag for every coherence-identity digest input.
-const DOMAIN: &[u8] = b"sipkit-coherence/v1\0";
-
-/// Canonical bytes for a stored-array identity: domain tag, kind, and
-/// 16 bytes of system randomness. The id is minted, not derived from the
-/// trials — a re-sorted column keeps its id. The random bytes are fixed
-/// length, so no length-prefix is needed for unambiguous concatenation.
-fn canonical_stored_bytes(random: &[u8; 16]) -> Vec<u8> {
-    let mut b = Vec::new();
-    b.extend_from_slice(DOMAIN);
-    b.extend_from_slice(b"stored\0");
-    b.extend_from_slice(random);
-    b
-}
+use sipkit_core::bytes::{canonical_stored_bytes, canonical_virtual_prefix, hex_encode};
 
 /// Canonical bytes for a virtual SIP's identity: domain tag, kind, HDR
 /// seed set, first counter, copula identity. Floats enter as exact
 /// `to_bits` (no decimal rounding drift); variable-length parts are
 /// length-prefixed so distinct inputs cannot collide by concatenation.
+/// The integer prefix is built by `sipkit-core`; the copula tail (the
+/// only float-bearing part) is appended here.
 fn canonical_virtual_bytes(
     seeds: &HdrSeeds,
     first_counter: u32,
     correlation: Option<&[Vec<f64>]>,
 ) -> Vec<u8> {
-    let mut b = Vec::new();
-    b.extend_from_slice(DOMAIN);
-    b.extend_from_slice(b"virtual\0");
-    b.extend_from_slice(&seeds.entity.to_le_bytes());
-    b.extend_from_slice(&seeds.var_id.to_le_bytes());
-    b.extend_from_slice(&seeds.seed3.to_le_bytes());
-    b.extend_from_slice(&seeds.seed4.to_le_bytes());
-    b.extend_from_slice(&first_counter.to_le_bytes());
+    let mut b = canonical_virtual_prefix(seeds, first_counter);
     match correlation {
         None => b.extend_from_slice(b"none\0"),
         Some(matrix) => {
@@ -137,11 +118,6 @@ fn canonical_virtual_bytes(
         }
     }
     b
-}
-
-/// Hex-encode bytes, two lowercase characters per byte.
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

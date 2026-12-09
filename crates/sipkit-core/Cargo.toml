@@ -1,0 +1,13 @@
+[package]
+name = "sipkit-core"
+version = "0.1.0"
+description = "Integer-only core of the sipkit kernel: HDR 2.0 PRNG bit stream, seed-set logic and canonical byte plumbing"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Deliberately no [dependencies]: this crate is dependency-free and holds
+# no floating-point type anywhere. Hashing (sha2), randomness (getrandom),
+# JSON (serde) and all real-number maths stay in `sipkit`.

@@ -892,7 +892,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sipkit-core",
 ]
+
+[[package]]
+name = "sipkit-core"
+version = "0.1.0"
 
 [[package]]
 name = "sipkit-wasm"

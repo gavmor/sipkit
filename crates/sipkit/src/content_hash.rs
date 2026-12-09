@@ -53,38 +53,17 @@
 //! check: hash match is one item) and jug#103 (stamp results with
 //! SLURP name, version, and hash).
 
-use std::fmt;
-
 use sha2::{Digest, Sha256};
 
 use crate::metalog::{Metalog, MetalogBounds};
-use crate::sip::hex_encode;
-
-/// Domain tag for every content-hash digest input. Distinct from the
-/// coherence domain in `sip.rs` by design.
-pub(crate) const DOMAIN: &[u8] = b"sipkit-content/v1\0";
-
-/// Append a little-endian `u32`.
-pub(crate) fn push_u32(b: &mut Vec<u8>, v: u32) {
-    b.extend_from_slice(&v.to_le_bytes());
-}
-
-/// Append a little-endian `u64`.
-pub(crate) fn push_u64(b: &mut Vec<u8>, v: u64) {
-    b.extend_from_slice(&v.to_le_bytes());
-}
+pub use sipkit_core::bytes::ContentHash;
+pub(crate) use sipkit_core::bytes::{CONTENT_DOMAIN as DOMAIN, push_str, push_u32, push_u64};
 
 /// Append a float exactly, as `to_bits` — no decimal rounding drift.
 /// Note `to_bits` distinguishes `0.0` from `-0.0`, as it must: they
 /// are different bit patterns, so they hash differently.
 pub(crate) fn push_f64(b: &mut Vec<u8>, v: f64) {
     b.extend_from_slice(&v.to_bits().to_le_bytes());
-}
-
-/// Append a string, length-prefixed (byte length as `u64`).
-pub(crate) fn push_str(b: &mut Vec<u8>, s: &str) {
-    push_u64(b, s.len() as u64);
-    b.extend_from_slice(s.as_bytes());
 }
 
 /// Append a Metalog: coefficient count, each coefficient exactly, then
@@ -145,7 +124,7 @@ fn canonical_trial_bytes(trials: &[f64]) -> Vec<u8> {
 
 /// SHA-256 digest of canonical bytes, as a [`ContentHash`].
 pub(crate) fn digest(bytes: &[u8]) -> ContentHash {
-    ContentHash(Sha256::digest(bytes).into())
+    ContentHash::from_bytes(Sha256::digest(bytes).into())
 }
 
 /// Content hash of a trial array: the primitive behind
@@ -154,44 +133,6 @@ pub(crate) fn digest(bytes: &[u8]) -> ContentHash {
 /// construction (see the module docs).
 pub fn hash_trials(trials: &[f64]) -> ContentHash {
     digest(&canonical_trial_bytes(trials))
-}
-
-/// A deterministic content hash: a SHA-256 digest of canonical bytes.
-/// Opaque — compare it, hex-encode it, persist it; do not read meaning
-/// into the bytes. See the module docs for what a hash does and does
-/// not prove.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ContentHash([u8; 32]);
-
-impl ContentHash {
-    /// Raw digest bytes.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    /// Rebuild from raw digest bytes (e.g. a hex hash persisted in a
-    /// bundle or a result stamp). No validation is possible: the bytes
-    /// are an opaque digest.
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// Lowercase hex of the digest.
-    pub fn to_hex(&self) -> String {
-        hex_encode(&self.0)
-    }
-}
-
-impl fmt::Debug for ContentHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ContentHash({})", self.to_hex())
-    }
-}
-
-impl fmt::Display for ContentHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
-    }
 }
 
 #[cfg(test)]
