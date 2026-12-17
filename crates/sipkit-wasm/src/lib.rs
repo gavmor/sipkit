@@ -1,4 +1,4 @@
-//! Batch WebAssembly bridge (`@gavmor/sipkit-wasm`) over the `sipkit` Rust kernel.
+//! Batch WebAssembly bridge (`@gavmor/sipkit-core/kernel`) over the `sipkit` Rust kernel.
 //!
 //! Design goals:
 //! - Zero per-trial JS <-> WASM FFI overhead: every endpoint operates on bulk

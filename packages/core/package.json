@@ -1,7 +1,7 @@
 {
   "name": "@gavmor/sipkit-core",
   "version": "0.2.0",
-  "description": "Thin TypeScript orchestration shell over @gavmor/sipkit-wasm for SIPmath 3.1 models: Zod validation, batch evaluation, Welford summaries",
+  "description": "SIPmath 3.1 for JavaScript: the sipkit Rust kernel compiled to WebAssembly, with Zod validation, batch evaluation and Welford summaries over it",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,21 +16,27 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./kernel": {
+      "types": "./kernel/sipkit_wasm.d.ts",
+      "import": "./kernel/sipkit_wasm.js"
+    },
+    "./kernel.wasm": "./kernel/sipkit_wasm_bg.wasm"
   },
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
+    "kernel",
     "src"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "pnpm --filter @gavmor/sipkit-wasm run build && tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "build:kernel": "cargo build -p sipkit-wasm --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir kernel ../../target/wasm32-unknown-unknown/release/sipkit_wasm.wasm",
+    "build": "pnpm run build:kernel && tsc -p tsconfig.build.json",
+    "typecheck": "pnpm run build:kernel && tsc -p tsconfig.json --noEmit",
+    "test": "pnpm run build:kernel && vitest run",
     "prepack": "pnpm run build && cp ../../LICENSE ."
   },
   "devDependencies": {
-    "@gavmor/sipkit-wasm": "workspace:*",
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
