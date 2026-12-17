@@ -589,10 +589,12 @@ fn draw_group_marginals(
     let mut out = Vec::with_capacity(group.marginals.len());
     match group.copula()? {
         Some(copula) => {
-            for (dim, m) in group.marginals.iter().enumerate() {
+            // One joint draw serves every marginal.
+            let sips = Sip::draw_copula_all(&copula, &group.seeds, first_counter, count)?;
+            for (m, sip) in group.marginals.iter().zip(sips) {
                 out.push(DrawnSip {
                     name: m.name.clone(),
-                    sip: Sip::draw_copula(&copula, dim, &group.seeds, first_counter, count)?,
+                    sip,
                 });
             }
         }

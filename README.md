@@ -14,6 +14,7 @@ A kernel for the [SIPmath 3.1 Standard](https://www.probabilitymanagement.org/s/
 
 - Rust 1.95.0 with `wasm32-unknown-unknown` (pinned in `rust-toolchain.toml`)
 - `wasm-bindgen-cli` at the exact version pinned in `crates/sipkit-wasm/Cargo.toml`
+- `wasm-opt` (binaryen) shrinks the two WebAssembly binaries; it is the `binaryen` devDependency of `packages/core`, so `pnpm install` provides it
 - Node ≥ 22, pnpm 11
 - elan; Lean toolchain pinned in `lean/lean-toolchain` (fetch Mathlib build cache with `cd lean && lake exe cache get`)
 
@@ -86,11 +87,29 @@ The kernel's functions (`hdrBatch`, `metalogBatch`, `fitMetalogFromQuantiles`, `
 - `fitMetalogFromQuantiles(probabilities, values, terms, lowerBound?, upperBound?)` returns the coefficients of the least-squares Metalog through the points. The bounds select the fit as they do in `metalogBatch`: neither is unbounded, one is semi-bounded, both is bounded. A value at or beyond a bound throws.
 - `spearman(a, b)` is the Spearman rank correlation of two aligned `Float64Array`s, with tied trials sharing the average of their ranks. It throws for unequal lengths, a constant input, an empty array or a non-finite trial.
 - `spearmanMatrix(dim, columnsFlat)` is the Spearman matrix of `dim` aligned arrays. Input is column-major (column `d` at `[d * count, (d + 1) * count)`, as `gaussianCopulaBatch` returns); output is row-major `dim * dim` (as `choleskyDecompose` takes), symmetric with a unit diagonal. It throws on the same conditions as `spearman`, and when the length is not a positive multiple of `dim`.
-- `convertToVirtual(names, columnsFlat, entity, varId, seed3, seed4, terms, lowerBound?, upperBound?)` converts aligned stored trial arrays to one virtual group: a Metalog of `terms` terms fitted to each array, coupled by a Gaussian copula calibrated from their Spearman matrix. It takes numbers and returns numbers; reading and writing SIPmath JSON is the caller's job. `columnsFlat` is column-major with `names.length` columns of equal length, as in `spearmanMatrix`, and the bounds apply to every fit, as in `metalogBatch`.
+- `convertToVirtual(names, columnsFlat, entity, varId, seed3, seed4, terms, lowerBound?, upperBound?)` lives in its own binary, `@gavmor/sipkit-core/convert`, so a page that never converts does not fetch it (see "Loading the conversion" below). It converts aligned stored trial arrays to one virtual group: a Metalog of `terms` terms fitted to each array, coupled by a Gaussian copula calibrated from their Spearman matrix. It takes numbers and returns numbers; reading and writing SIPmath JSON is the caller's job. `columnsFlat` is column-major with `names.length` columns of equal length, as in `spearmanMatrix`, and the bounds apply to every fit, as in `metalogBatch`.
   - The group: `terms`, `coefficients` (row-major, one row of `terms` per name), `correlation` (row-major n×n, the calibrated Gaussian correlation; `[1]` for one array) and `seedsFlat` (one row `[entity, varId + i, seed3, seed4]` per name, the layout `gaussianCopulaBatch` takes).
   - **The conversion is lossy**, so the comparison comes with it: `storedPercentiles` and `virtualPercentiles` (one row `[P10, P50, P90]` per name), `spearmanBefore` and `spearmanAfter` (row-major) and `lossiness`, the kernel's statement of what is lost. No threshold is built in; whether the difference is acceptable is the caller's decision.
   - The virtual trials behind the comparison are counters 1 to the column length of `gaussianCopulaBatch(n, 1, count, seedsFlat, choleskyDecompose(n, correlation))`, each layer through `metalogBatch` with its coefficient row and the same bounds. One array alone has no copula: its trials are `hdrMetalogBatch` over its seed row.
   - It throws when `names` is empty or has an empty or repeated name, when the length is not a positive multiple of `names.length`, when a trial is not finite or is at or beyond a bound, when a column is constant, and when the calibrated matrix is not positive semidefinite. The result is a WASM object: call `free()` on it when done.
+
+### Loading the conversion
+
+`convertToVirtual` is a second WebAssembly binary, 138 kB (60 kB gzip), separate from the 108 kB (45 kB gzip) page-load kernel. Import it from `@gavmor/sipkit-core/convert` when the user asks to convert, and initialise it like the kernel; the two initialise independently:
+
+```ts
+// Browser, bundled by Vite: the binary is a separate asset, fetched on first use
+const { default: initConvert, convertToVirtual } = await import('@gavmor/sipkit-core/convert');
+await initConvert();
+
+// Node
+import { initSync as initConvert, convertToVirtual } from '@gavmor/sipkit-core/convert';
+initConvert({ module: readFileSync(new URL(import.meta.resolve('@gavmor/sipkit-core/convert.wasm'))) });
+```
+
+### Upgrading from 0.2.x
+
+0.3.0 is a breaking release: `convertToVirtual` and `WasmConversion` moved from `@gavmor/sipkit-core/kernel` to `@gavmor/sipkit-core/convert`; the signature and the result are unchanged. Import them from the new entry and call its `init` (or `initSync`) once before the first call. Every other export is where it was. `kernel/sipkit_wasm_bg.wasm` shrank from 211,436 to 107,800 bytes.
 
 ### Upgrading from 0.1
 

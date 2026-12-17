@@ -1,18 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'vitest';
-import {
+import * as kernel from '../kernel/sipkit_wasm.js';
+import { convertToVirtual, initSync as initConvert } from '../kernel/sipkit_convert.js';
+
+const {
   choleskyDecompose,
-  convertToVirtual,
   gaussianCopulaBatch,
   hdrMetalogBatch,
   initSync,
   metalogBatch,
   spearman,
   spearmanMatrix,
-} from '../kernel/sipkit_wasm.js';
+} = kernel;
 
 initSync({ module: readFileSync(new URL('../kernel/sipkit_wasm_bg.wasm', import.meta.url)) });
+initConvert({ module: readFileSync(new URL('../kernel/sipkit_convert_bg.wasm', import.meta.url)) });
+
+// The conversion is its own binary, fetched on first use; the page-load kernel must not carry it.
+test('convertToVirtual is not exported by the page-load kernel', () => {
+  assert.equal('convertToVirtual' in kernel, false);
+  assert.equal('WasmConversion' in kernel, false);
+});
 
 const TRIALS = 10_000;
 const NAMES = ['need', 'deaths'];

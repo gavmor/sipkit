@@ -37,8 +37,9 @@ export interface WasmTrialStatsHandle extends TrialStats {
 
 /**
  * The kernel functions `SipModelRunner` calls. The kernel exports more than
- * this (`spearman`, `spearmanMatrix`, `convertToVirtual`); those are typed
- * by `@gavmor/sipkit-core/kernel` itself.
+ * this (`spearman`, `spearmanMatrix`); those are typed by
+ * `@gavmor/sipkit-core/kernel` itself, and `convertToVirtual` by
+ * `@gavmor/sipkit-core/convert`.
  */
 export interface SipkitWasmKernel {
   hdrBatch(

@@ -330,7 +330,7 @@ impl Sip {
     pub fn new(trials: Vec<f64>, coherence: CoherenceId) -> Result<Self, SipError> {
         Self::validate_trials(&trials)?;
         let mut sorted_trials = trials.clone();
-        sorted_trials.sort_by(|a, b| a.partial_cmp(b).expect("trials are finite"));
+        crate::sort_finite(&mut sorted_trials);
         Ok(Self {
             trials,
             sorted_trials,
@@ -377,6 +377,26 @@ impl Sip {
         let trials: Vec<f64> = joint.iter().map(|row| row[dim]).collect();
         let coherence = CoherenceId::for_virtual(seeds, first_counter, Some(copula));
         Self::new(trials, coherence)
+    }
+
+    /// Every marginal of `copula` at once: element `dim` is what
+    /// [`Sip::draw_copula`] returns for `dim`, bit for bit, but the joint
+    /// sample is drawn once instead of once per dimension.
+    pub fn draw_copula_all(
+        copula: &GaussianCopula,
+        seeds: &HdrSeeds,
+        first_counter: u32,
+        count: usize,
+    ) -> Result<Vec<Self>, SipError> {
+        let joint = copula.sample_many(first_counter, count, seeds)?;
+        let coherence = CoherenceId::for_virtual(seeds, first_counter, Some(copula));
+        let dims = copula.marginals().len();
+        let mut out = Vec::with_capacity(dims);
+        for dim in 0..dims {
+            let trials: Vec<f64> = joint.iter().map(|row| row[dim]).collect();
+            out.push(Self::new(trials, coherence)?);
+        }
+        Ok(out)
     }
 
     /// Build a stored-array coherent set: one freshly minted id for all
@@ -721,6 +741,26 @@ mod tests {
     #[test]
     fn fresh_stored_ids_are_unique() {
         assert_ne!(fresh_id(), fresh_id());
+    }
+
+    #[test]
+    fn draw_copula_all_matches_draw_copula_per_dimension() {
+        let m = Metalog::new(vec![0.0, 1.0], MetalogBounds::Unbounded).unwrap();
+        let copula = GaussianCopula::new(
+            vec![
+                vec![1.0, 0.4, -0.2],
+                vec![0.4, 1.0, 0.1],
+                vec![-0.2, 0.1, 1.0],
+            ],
+            vec![m.clone(), m.clone(), m],
+        )
+        .unwrap();
+        let all = Sip::draw_copula_all(&copula, &seeds(1956), 1, 200).unwrap();
+        assert_eq!(all.len(), 3);
+        for (dim, sip) in all.iter().enumerate() {
+            let one = Sip::draw_copula(&copula, dim, &seeds(1956), 1, 200).unwrap();
+            assert_eq!(*sip, one, "dimension {dim}");
+        }
     }
 
     #[test]
