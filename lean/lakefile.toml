@@ -13,3 +13,7 @@ name = "SipkitProofs"
 [[lean_exe]]
 name = "hdr-fixture"
 root = "HdrFixture"
+
+[[lean_exe]]
+name = "conversion-fixture"
+root = "ConversionFixture"

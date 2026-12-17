@@ -94,6 +94,7 @@ use crate::content_hash::{
     ContentHash, DOMAIN as CONTENT_DOMAIN, digest, push_correlation, push_metalog, push_str,
     push_u32, push_u64,
 };
+use crate::convert::{Conversion, ConversionError, ConversionOptions};
 use crate::copula::{CopulaError, GaussianCopula};
 use crate::hdr::{HdrError, HdrSeeds, MAX_SEED, check_seeds as hdr_check_seeds};
 use crate::metalog::{Metalog, MetalogBounds, MetalogError};
@@ -486,6 +487,16 @@ impl Slurp {
             .find(|g| g.name == name)
             .ok_or_else(|| malformed(format!("unknown group \"{name}\"")))?;
         draw_group_marginals(group, self.first_counter, count)
+    }
+
+    /// Convert this bundle's stored arrays to a virtual group (#23):
+    /// same name, bumped version, the original's groups carried over,
+    /// the stored SIPs replaced by one new virtual group, plus a
+    /// before/after comparison. The source bundle is never mutated.
+    /// See `convert::convert_to_virtual` for the pipeline, the
+    /// calibration, and the lossiness the comparison carries.
+    pub fn to_virtual(&self, options: ConversionOptions) -> Result<Conversion, ConversionError> {
+        crate::convert::convert_to_virtual(self, options)
     }
 
     /// The coherence id a group's marginal draws with — the same
