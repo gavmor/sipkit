@@ -107,9 +107,9 @@ import { initSync as initConvert, convertToVirtual } from '@gavmor/sipkit-core/c
 initConvert({ module: readFileSync(new URL(import.meta.resolve('@gavmor/sipkit-core/convert.wasm'))) });
 ```
 
-### Upgrading from 0.2.1
+### Upgrading from 0.2.x
 
-`convertToVirtual` and `WasmConversion` moved from `@gavmor/sipkit-core/kernel` to `@gavmor/sipkit-core/convert`; the signature and the result are unchanged. Import them from the new entry and call its `init` (or `initSync`) once before the first call. Every other export is where it was. `kernel/sipkit_wasm_bg.wasm` shrank from 211,436 to 107,800 bytes.
+0.3.0 is a breaking release: `convertToVirtual` and `WasmConversion` moved from `@gavmor/sipkit-core/kernel` to `@gavmor/sipkit-core/convert`; the signature and the result are unchanged. Import them from the new entry and call its `init` (or `initSync`) once before the first call. Every other export is where it was. `kernel/sipkit_wasm_bg.wasm` shrank from 211,436 to 107,800 bytes.
 
 ### Upgrading from 0.1
 

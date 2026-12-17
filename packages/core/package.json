@@ -1,6 +1,6 @@
 {
   "name": "@gavmor/sipkit-core",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "SIPmath 3.1 for JavaScript: the sipkit Rust kernel compiled to WebAssembly, with Zod validation, batch evaluation and Welford summaries over it",
   "license": "MIT",
   "repository": {
