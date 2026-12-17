@@ -2080,10 +2080,8 @@ fn shared_direct_seeds(dim_seeds: &[HdrSeeds], group: &str) -> Result<HdrSeeds, 
     })
 }
 
-/// Hex of an id's raw digest bytes. This is the persisted form:
-/// `CoherenceId::to_hex()` is a one-way display hash of the same
-/// bytes and cannot be inverted, so the bundle stores the bytes
-/// themselves (hex-encoded) and restores them with `from_bytes`.
+/// Hex of an id's raw digest bytes: the persisted form, restored with
+/// `from_bytes`. The same text as `CoherenceId::to_hex()`.
 fn coherence_hex(id: CoherenceId) -> String {
     hex_encode(id.as_bytes())
 }

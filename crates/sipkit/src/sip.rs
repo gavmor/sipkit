@@ -144,10 +144,6 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex_encode(&Sha256::digest(bytes))
-}
-
 /// Opaque identifier for the coherent set a SIP belongs to: two SIPs with
 /// the same id were generated together (virtual) or constructed together
 /// (stored); two SIPs with different ids may still be legitimately
@@ -194,7 +190,7 @@ impl CoherenceId {
 
     /// Lowercase hex of the digest.
     pub fn to_hex(&self) -> String {
-        sha256_hex(&self.0)
+        hex_encode(&self.0)
     }
 }
 
@@ -789,6 +785,30 @@ mod tests {
             sip.percentile(f64::NAN).unwrap_err(),
             SipError::InvalidPercentile { p } if p.is_nan()
         ));
+    }
+
+    /// `to_hex` is the lowercase hex of the id's own 32 bytes, as
+    /// `ContentHash::to_hex` is of its digest, so `Display`, `Debug` and the
+    /// `Incoherent` message show the id that `as_bytes` and a persisted
+    /// bundle carry. (It once printed the hex of the SHA-256 of those bytes.)
+    #[test]
+    fn coherence_id_hex_is_the_hex_of_its_bytes() {
+        let mut bytes = [0u8; 32];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let id = CoherenceId::from_bytes(bytes);
+        let hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        assert_eq!(id.to_hex(), hex);
+        assert_eq!(format!("{id}"), hex);
+        assert_eq!(format!("{id:?}"), format!("CoherenceId({hex})"));
+        let other = CoherenceId::from_bytes([0xff; 32]);
+        let message = SipError::Incoherent {
+            left: id,
+            right: other,
+        }
+        .to_string();
+        assert!(message.contains(&format!("{hex} vs {}", "ff".repeat(32))));
     }
 
     #[test]
