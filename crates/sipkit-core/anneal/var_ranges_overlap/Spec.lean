@@ -25,25 +25,16 @@ For every `a_start, b_start < 2^32` and `a_len, b_len < 2^64`, the function
 * does not diverge, and returns a `bool` `r` (`Behavior`);
 * has exactly that one terminal outcome (`SatisfiesPost` with the single
   outcome `returned r`);
-* when both ranges are non-empty and neither range end wraps
-  (`start + len < 2^64`), answers `r = true` iff some integer lies in both
-  half-open ranges (`RangesShareValue`).
+* when neither range end wraps (`start + len < 2^64`), answers `r = true`
+  iff some integer lies in both half-open ranges (`RangesShareValue`). Empty
+  ranges share no value, so they return `false`.
 
 `RangesShareValue` is stated independently of the Rust: it is the
 mathematical definition of "the ranges intersect", not a copy of the
 `a0 < b1 && b0 < a1` test.
 
-## Not claimed (open intent decisions)
+## Not claimed (wrapping)
 
-* **Empty ranges.** With `a_len = 0` the function answers `true` whenever
-  `b_start < a_start < b_start + b_len` (for example `(10, 0)` against
-  `(5, 100)`), although an empty range shares no value with anything.
-  The doc of `seed_sets_overlap` ("overlapping `var_id` ranges") says
-  nothing about `dims = 0`; the callers seen (`slurp.rs`) reject groups
-  with no marginals on the paths checked (not audited exhaustively), so
-  this looks unreachable today. The spec therefore requires `0 < a_len`
-  and `0 < b_len` rather than pinning the quirk; whether `dims = 0`
-  should return `false` is left to the maintainer.
 * **Wrapping.** When `start + len >= 2^64` the range end wraps in `u64`
   (the proof is for release semantics, `overflow-checks = false`, which is
   what Anneal captured) and the answer is unspecified. Callers pass
@@ -79,8 +70,7 @@ noncomputable def overlapProperty (program : Program) : Prop :=
       Behavior entry (overlapQuery aStart aLen bStart bLen)
         (.returned ⟨.bool r, ⟨[]⟩⟩) ∧
       (¬ Diverges entry (overlapQuery aStart aLen bStart bLen)) ∧
-      (0 < aLen → 0 < bLen →
-        aStart + aLen < Nat.pow 2 64 → bStart + bLen < Nat.pow 2 64 →
+      (aStart + aLen < Nat.pow 2 64 → bStart + bLen < Nat.pow 2 64 →
         (r = true ↔ RangesShareValue aStart aLen bStart bLen))
 
 noncomputable def specs : Specs := ⟨fun _ _ => True, overlapProperty⟩

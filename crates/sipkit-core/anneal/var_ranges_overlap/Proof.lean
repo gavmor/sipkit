@@ -32,15 +32,23 @@ private noncomputable abbrev sBL : SymScalar := .var 3 .i64 false
 private noncomputable abbrev sA1 : SymScalar := .binOp .add sA0 sAL
 private noncomputable abbrev sB1 : SymScalar := .binOp .add sB0 sBL
 
-/-- `a0 < b1 && b0 < a1`, as the executor reports it. -/
+/-- The eagerly evaluated `nonempty && overlap` checks, as the executor reports them. -/
 private theorem overlap_tree :
     symProgExecTree (entryProgForBody Captured.program 0) [] 100
       (symProgEntry 0 Captured.body_0
         [.scalar (.var 0 .i32 false), .scalar (.var 1 .i64 false),
          .scalar (.var 2 .i32 false), .scalar (.var 3 .i64 false)]) =
-    some (.splitBool (.cmp .lt sA0 sB1)
-      (.ret (.conc (.bool false)) [])
-      (.ret (.bool (.cmp .lt sB0 sA1)) [])) := rfl
+    some (.splitBool (.cmp .lt sA0 sA1)
+      (.splitBool (.cmp .lt sA0 sB1)
+        (.ret (.conc (.bool false)) [])
+        (.ret (.conc (.bool false)) []))
+      (.splitBool (.cmp .lt sA0 sB1)
+        (.splitBool (.cmp .lt sB0 sB1)
+          (.ret (.conc (.bool false)) [])
+          (.ret (.conc (.bool false)) []))
+        (.splitBool (.cmp .lt sB0 sB1)
+          (.ret (.conc (.bool false)) [])
+          (.ret (.bool (.cmp .lt sB0 sA1)) [])))) := rfl
 
 /-! ## Evaluating the symbolic scalars -/
 
@@ -130,8 +138,12 @@ private theorem overlap_holds : Spec.overlapProperty Captured.program := by
   have hsB1 := eval_add64 e sB0 sBL b0 bl hB0 h3 hsB0 hsBL
   have c1 := eval_lt64 e sA0 sB1 a0 (Nat.mod (b0 + bl) (Nat.pow 2 64)) hA0 (hMod _) hsA0 hsB1
   have c2 := eval_lt64 e sB0 sA1 b0 (Nat.mod (a0 + al) (Nat.pow 2 64)) hB0 (hMod _) hsB0 hsA1
+  have c3 := eval_lt64 e sA0 sA1 a0 (Nat.mod (a0 + al) (Nat.pow 2 64)) hA0 (hMod _) hsA0 hsA1
+  have c4 := eval_lt64 e sB0 sB1 b0 (Nat.mod (b0 + bl) (Nat.pow 2 64)) hB0 (hMod _) hsB0 hsB1
   let r : Bool :=
-    decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) &&
+    decide (a0 < Nat.mod (a0 + al) (Nat.pow 2 64)) &&
+      decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) &&
+      decide (b0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) &&
       decide (b0 < Nat.mod (a0 + al) (Nat.pow 2 64))
   have hMap :
       ([.scalar (.var 0 .i32 false), .scalar (.var 1 .i64 false),
@@ -161,29 +173,66 @@ private theorem overlap_holds : Spec.overlapProperty Captured.program := by
     rfl
   have hHolds : SymTreeHolds (entryProgForBody Captured.program 0) e
       (fun v => v = Val.bool r)
-      (.splitBool (.cmp .lt sA0 sB1)
-        (.ret (.conc (.bool false)) [])
-        (.ret (.bool (.cmp .lt sB0 sA1)) [])) := by
-    refine ⟨fun hF => ⟨rfl, ?_⟩, fun hT => ⟨rfl, ?_⟩⟩
-    · rw [c1] at hF
-      dsimp only [SymVal.eval, r]
-      rw [decide_eq_false_iff_not.mpr (of_decide_eq_false hF)]
-      rfl
-    · have hT' : decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) = true := by
-        rw [← c1]; exact hT
-      dsimp only [SymVal.eval, r]
-      rw [c2, hT']
-      rfl
+      (.splitBool (.cmp .lt sA0 sA1)
+        (.splitBool (.cmp .lt sA0 sB1)
+          (.ret (.conc (.bool false)) [])
+          (.ret (.conc (.bool false)) []))
+        (.splitBool (.cmp .lt sA0 sB1)
+          (.splitBool (.cmp .lt sB0 sB1)
+            (.ret (.conc (.bool false)) [])
+            (.ret (.conc (.bool false)) []))
+          (.splitBool (.cmp .lt sB0 sB1)
+            (.ret (.conc (.bool false)) [])
+            (.ret (.bool (.cmp .lt sB0 sA1)) [])))) := by
+    refine ⟨fun hF => ?_, fun hT => ?_⟩
+    · have h3F : decide (a0 < Nat.mod (a0 + al) (Nat.pow 2 64)) = false := by
+        rw [← c3]; exact hF
+      refine ⟨fun _ => ⟨rfl, ?_⟩, fun _ => ⟨rfl, ?_⟩⟩
+      · dsimp only [SymVal.eval, r]
+        rw [h3F]
+        rfl
+      · dsimp only [SymVal.eval, r]
+        rw [h3F]
+        rfl
+    · have h3T : decide (a0 < Nat.mod (a0 + al) (Nat.pow 2 64)) = true := by
+        rw [← c3]; exact hT
+      refine ⟨fun h1F => ?_, fun h1T => ?_⟩
+      · have h1F' : decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) = false := by
+          rw [← c1]; exact h1F
+        refine ⟨fun _ => ⟨rfl, ?_⟩, fun _ => ⟨rfl, ?_⟩⟩
+        · dsimp only [SymVal.eval, r]
+          rw [h3T, h1F']
+          rfl
+        · dsimp only [SymVal.eval, r]
+          rw [h3T, h1F']
+          rfl
+      · have h1T' : decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) = true := by
+          rw [← c1]; exact h1T
+        refine ⟨fun h4F => ⟨rfl, ?_⟩, fun h4T => ⟨rfl, ?_⟩⟩
+        · have h4F' : decide (b0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) = false := by
+            rw [← c4]; exact h4F
+          dsimp only [SymVal.eval, r]
+          rw [h3T, h1T', h4F']
+          rfl
+        · have h4T' : decide (b0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) = true := by
+            rw [← c4]; exact h4T
+          dsimp only [SymVal.eval, r]
+          rw [c2, h3T, h1T', h4T']
+          rfl
   have hRes := symProgExecTree_entry_eq_behavior (p := Captured.program) (defId := 0)
     (cuts := []) (fuel := 100) rfl rfl e hValid overlap_tree hHolds
   rw [hMap] at hRes
   let ⟨hWf, hBeh, hNDiv, hSat⟩ := hRes
   refine ⟨r, hSat _ rfl, hBeh, hNDiv, ?_⟩
-  intro hPa hPb hA hB
+  intro hA hB
   have hAm : Nat.mod (a0 + al) (Nat.pow 2 64) = a0 + al := Nat.mod_eq_of_lt hA
   have hBm : Nat.mod (b0 + bl) (Nat.pow 2 64) = b0 + bl := Nat.mod_eq_of_lt hB
-  have hrEq : r = (decide (a0 < b0 + bl) && decide (b0 < a0 + al)) := by
-    show (decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) &&
+  have hrEq : r =
+      (decide (a0 < a0 + al) && decide (a0 < b0 + bl) &&
+        decide (b0 < b0 + bl) && decide (b0 < a0 + al)) := by
+    show (decide (a0 < Nat.mod (a0 + al) (Nat.pow 2 64)) &&
+      decide (a0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) &&
+      decide (b0 < Nat.mod (b0 + bl) (Nat.pow 2 64)) &&
       decide (b0 < Nat.mod (a0 + al) (Nat.pow 2 64))) = _
     rw [hAm, hBm]
   rw [hrEq]

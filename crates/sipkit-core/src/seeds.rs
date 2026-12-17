@@ -44,6 +44,7 @@ pub fn seed_sets_overlap(a: &HdrSeeds, a_dims: usize, b: &HdrSeeds, b_dims: usiz
 }
 
 /// Whether `[a_start, a_start + a_len)` and `[b_start, b_start + b_len)` share a value.
+/// Empty ranges share no value.
 ///
 /// Plain scalars so Anneal's default MIR profile admits it (the struct/reference
 /// signature of [`seed_sets_overlap`] needs the experimental one); the spec in
@@ -55,5 +56,9 @@ pub fn var_ranges_overlap(a_start: u32, a_len: u64, b_start: u32, b_len: u64) ->
     let a1 = a0 + a_len;
     let b0 = b_start as u64;
     let b1 = b0 + b_len;
-    a0 < b1 && b0 < a1
+    // Keep both guards evaluated before combining them so every short-circuit
+    // path has the same live locals, which the Anneal proof requires.
+    let nonempty = a0 < a1 && b0 < b1;
+    let overlap = a0 < b1 && b0 < a1;
+    nonempty && overlap
 }

@@ -31,8 +31,8 @@ Anneal's default scalar profile admits only scalar signatures; structs and
 references need the experimental Profile v2 (manual, memory-level proofs).
 `Offsets::bits` and `seed_sets_overlap` therefore delegate to the scalar
 functions `hdr::bits_scalar` and `seeds::var_ranges_overlap`, which carry the
-arithmetic and are what the specs target. The wrappers are unchanged in
-behaviour.
+arithmetic and are what the specs target. `Offsets::bits` is unchanged;
+`seed_sets_overlap` now returns `false` when either dimension count is zero.
 
 ## `bits_scalar`: spec written, proof outstanding
 

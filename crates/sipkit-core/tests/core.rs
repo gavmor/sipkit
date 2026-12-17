@@ -125,18 +125,20 @@ fn seed_set_overlap_is_half_open_and_needs_equal_other_seeds() {
     assert!(seed_sets_overlap(&at(0), 3, &at(2), 1));
     assert!(!seed_sets_overlap(&at(0), 3, &at(3), 1));
     assert!(!seed_sets_overlap(&at(3), 1, &at(0), 3));
+    assert!(!seed_sets_overlap(&at(10), 0, &at(5), 100));
+    assert!(!seed_sets_overlap(&at(5), 100, &at(10), 0));
     let other = HdrSeeds { seed4: 5, ..at(0) };
     assert!(!seed_sets_overlap(&at(0), 3, &other, 3));
 }
 
 #[test]
-fn var_ranges_overlap_matches_the_spec_on_nonempty_ranges() {
-    // `anneal/var_ranges_overlap/`: for non-empty ranges whose ends do not wrap, the answer
-    // is "some value lies in both half-open ranges". Checked exhaustively on a small grid.
+fn var_ranges_overlap_matches_the_spec() {
+    // `anneal/var_ranges_overlap/`: for ranges whose ends do not wrap, the answer
+    // is "some value lies in both half-open ranges". Empty ranges share no value.
     for a0 in 0..6u32 {
-        for al in 1..5u64 {
+        for al in 0..5u64 {
             for b0 in 0..6u32 {
-                for bl in 1..5u64 {
+                for bl in 0..5u64 {
                     let shared = (0..12u64).any(|v| {
                         (u64::from(a0)..u64::from(a0) + al).contains(&v)
                             && (u64::from(b0)..u64::from(b0) + bl).contains(&v)
@@ -150,6 +152,8 @@ fn var_ranges_overlap_matches_the_spec_on_nonempty_ranges() {
             }
         }
     }
+    assert!(!var_ranges_overlap(10, 0, 5, 100));
+    assert!(!var_ranges_overlap(5, 100, 10, 0));
 }
 
 #[test]
