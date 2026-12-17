@@ -2,15 +2,15 @@
  * @gavmor/sipkit-core — Thin TypeScript orchestration & validation shell.
  *
  * Contains ZERO probability math: all HDR 2.0, Metalog, Probit, Normal CDF,
- * Cholesky, Lookup, and Welford reductions execute in the Rust WASM kernel
- * (`@gavmor/sipkit-wasm`).
+ * Cholesky, Lookup, and Welford reductions execute in the Rust WASM kernel,
+ * which this package ships as `@gavmor/sipkit-core/kernel`.
  *
  * Responsibilities:
  * 1. Zod validation of SIPmath 3.1 JSON libraries (Canonical Libs 01–10).
  * 2. Resolution of user parameters (Lib 09), generalized Metalog tables (Lib 10),
  *    and sparse upper-triangular correlation matrices (Lib 02).
  * 3. External array loading hooks for CSV/XLSX SIP_Array references (Libs 03–05).
- * 4. Batch orchestration over `@gavmor/sipkit-wasm` returning `Float64Array`s.
+ * 4. Batch orchestration over the kernel returning `Float64Array`s.
  */
 
 import { z } from "zod";
@@ -450,7 +450,8 @@ function buildDenseCorrelationMatrix(rawValue: unknown): {
 }
 
 /**
- * High-level runner for a validated SIPmath 3.1 library backed by `@gavmor/sipkit-wasm`.
+ * High-level runner for a validated SIPmath 3.1 library backed by the kernel
+ * (`@gavmor/sipkit-core/kernel`), which the caller loads and passes in.
  */
 export class SipModelRunner {
   private readonly wasm: SipkitWasmKernel;

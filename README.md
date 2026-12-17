@@ -6,8 +6,7 @@ A kernel for the [SIPmath 3.1 Standard](https://www.probabilitymanagement.org/s/
 | :--- | :--- | :--- |
 | `crates/sipkit` | Rust | Core kernel: HDR 2.0 PRNG, Metalog quantile |
 | `crates/sipkit-wasm` | Rust → WASM | `wasm-bindgen` exports of the kernel |
-| `packages/wasm` | JS (generated) | `@gavmor/sipkit-wasm`: built from `crates/sipkit-wasm` into `pkg/` (not published) |
-| `packages/core` | TypeScript | `@gavmor/sipkit-core`: thin orchestration shell — Zod validation of SIPmath JSON models, batch evaluation over `@gavmor/sipkit-wasm` |
+| `packages/core` | TypeScript + WASM | `@gavmor/sipkit-core`, the one published package: the kernel built from `crates/sipkit-wasm` into `kernel/` (generated, not committed), and a thin orchestration shell over it — Zod validation of SIPmath JSON models, batch evaluation |
 | `lean` | Lean 4 + Mathlib | Proofs: one module per kernel module in `lean/SipkitProofs/` — each header labels what is proven, what is a stated spec, and what stays test-pinned. Workflow: `CONTRIBUTING.md` (Lean-driven development). |
 | `fixtures` | JSON | Shared test vectors every implementation must reproduce |
 
@@ -24,7 +23,7 @@ A kernel for the [SIPmath 3.1 Standard](https://www.probabilitymanagement.org/s/
 pnpm install
 pnpm test          # cargo test --workspace, pnpm -r test (builds wasm first), lake build
 pnpm run lint      # rustfmt, clippy -D warnings, tsc --noEmit
-pnpm run build     # @gavmor/sipkit-core dist/ and @gavmor/sipkit-wasm pkg/
+pnpm run build     # @gavmor/sipkit-core: kernel/ (WASM and its loader) and dist/
 ```
 
 ## Fixtures
@@ -54,6 +53,41 @@ The package is published to [GitHub Packages](https://github.com/gavmor/sipkit/p
    //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
    ```
 3. `pnpm add @gavmor/sipkit-core`
+
+### Loading the kernel
+
+The package carries the compiled kernel; there is nothing else to install. `SipModelRunner` takes the kernel as its first argument, and each runtime loads WebAssembly its own way:
+
+```ts
+// Browser, bundled by Vite (no configuration)
+import init, * as kernel from '@gavmor/sipkit-core/kernel';
+await init();
+
+// Cloudflare Workers, bundled by wrangler (no configuration)
+import * as kernel from '@gavmor/sipkit-core/kernel';
+import wasm from '@gavmor/sipkit-core/kernel.wasm';
+kernel.initSync({ module: wasm });
+
+// Node
+import { readFileSync } from 'node:fs';
+import * as kernel from '@gavmor/sipkit-core/kernel';
+kernel.initSync({ module: readFileSync(new URL(import.meta.resolve('@gavmor/sipkit-core/kernel.wasm'))) });
+```
+
+Then, in any of them:
+
+```ts
+import { SipModelRunner } from '@gavmor/sipkit-core';
+const trials = await new SipModelRunner(kernel, model).evaluateSip('x', { count: 10_000 });
+```
+
+The kernel's functions (`hdrBatch`, `metalogBatch`, `fitMetalogFromQuantiles`, `choleskyDecompose`, `gaussianCopulaBatch`, …) can also be called directly.
+
+### Upgrading from 0.1
+
+0.1 was TypeScript only. 0.2 computes everything in the Rust kernel, and the 0.1 exports `Metalog`, `hdrFill`, `hdrUniform`, `HdrSeeds` and `MetalogBounds` are gone. Use `kernel.hdrBatch` for uniforms and `kernel.metalogBatch` or `kernel.hdrMetalogBatch` for quantiles.
+
+HDR uniforms are bit-identical to 0.1. Metalog quantiles agree to about 2e-15 relative but are not bit-identical: roughly 0.2% to 1.2% of trials differ in the last bits, so a file that stores trials at full precision hashes differently.
 
 ### Releasing
 
