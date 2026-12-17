@@ -19,9 +19,12 @@
 //!   `Up` rounds away from zero; `Down` rounds toward zero (`trunc`).
 //! - Whole-SIP endpoints follow the same rule as the batches: `spearman` /
 //!   `spearmanMatrix` drive the kernel's [`rank`](sipkit::rank) module, and
-//!   `convertToVirtual` drives [`Slurp::to_virtual`] on SIPmath JSON text
-//!   (the one endpoint that takes a document, not slices). Nothing is
-//!   recomputed here.
+//!   `convertToVirtual` drives [`Slurp::to_virtual`] on a throwaway bundle
+//!   built from the slices. Nothing is recomputed here.
+//! - No endpoint reads or writes JSON. A consumer fetches this binary on
+//!   every page load, and the kernel's `serde_json` paths alone more than
+//!   doubled it (211 kB to 495 kB). Documents are the TypeScript shell's
+//!   job; this bridge moves numbers.
 //! - Every endpoint throws an `Error`; for a kernel error its `message` is
 //!   the kernel error's `Display` text. (0.2.0 threw the text as a bare
 //!   string.)
@@ -34,8 +37,7 @@ use sipkit::lookup::eval_discrete_lookup;
 use sipkit::metalog::{MAX_TERMS, Metalog, MetalogBounds};
 use sipkit::rank;
 use sipkit::sip::{CoherenceId, Sip};
-use sipkit::slurp::Slurp;
-use std::collections::HashMap;
+use sipkit::slurp::{Provenance, Slurp, StoredSip};
 use wasm_bindgen::prelude::*;
 
 /// Rounding modes defined by the SIPmath 3.1 specification (Canonical Lib 08).
@@ -264,16 +266,40 @@ fn build_metalog(
     Metalog::new(a_coeffs.to_vec(), metalog_bounds(lower_bound, upper_bound)).map_err(js_err)
 }
 
-/// Trials as a kernel `Sip`, which is where empty and non-finite input is
-/// rejected. Rank correlation reads only the trials, so the coherence id is
-/// a fixed placeholder: nothing here claims the SIPs were drawn together,
-/// and no system randomness is needed.
-fn rank_carrier(trials: Vec<f64>) -> Result<Sip, JsValue> {
-    Sip::new(trials, CoherenceId::from_bytes([0u8; 32])).map_err(js_err)
+/// The coherence id for trials handed in as bare arrays: a fixed
+/// placeholder. Rank correlation and conversion read only the trials, so
+/// nothing here claims the arrays were drawn together, and no system
+/// randomness is needed.
+fn placeholder_id() -> CoherenceId {
+    CoherenceId::from_bytes([0u8; 32])
 }
 
-fn flatten_row_major(matrix: Vec<Vec<f64>>) -> Vec<f64> {
-    matrix.into_iter().flatten().collect()
+/// Trials as a kernel `Sip`, which is where empty and non-finite input is
+/// rejected.
+fn rank_carrier(trials: Vec<f64>) -> Result<Sip, JsValue> {
+    Sip::new(trials, placeholder_id()).map_err(js_err)
+}
+
+// Plain loops below, not iterator adapters: this binary is fetched on every
+// page load, and `flatten` / `collect::<Result<_, _>>` each cost a kilobyte
+// or two of code here.
+fn flatten_row_major(matrix: &[Vec<f64>]) -> Vec<f64> {
+    let mut flat = Vec::with_capacity(matrix.len() * matrix.len());
+    for row in matrix {
+        flat.extend_from_slice(row);
+    }
+    flat
+}
+
+/// The length of each of the `dim` equal columns of a column-major slice of
+/// `len` elements.
+fn column_length(dim: usize, len: usize) -> Result<usize, JsValue> {
+    if len == 0 || !len.is_multiple_of(dim) {
+        return Err(js_err(format!(
+            "Expected a positive multiple of {dim} elements ({dim} columns of equal length), got {len}"
+        )));
+    }
+    Ok(len / dim)
 }
 
 // ---------------------------------------------------------------------------
@@ -676,50 +702,47 @@ pub fn spearman_matrix(dim: f64, columns_flat: &[f64]) -> Result<Vec<f64>, JsVal
     if dim == 0 {
         return Err(js_err("Spearman matrix dimension must be > 0"));
     }
-    if columns_flat.is_empty() || !columns_flat.len().is_multiple_of(dim) {
-        return Err(js_err(format!(
-            "Expected a positive multiple of {dim} elements ({dim} columns of equal length), got {}",
-            columns_flat.len()
-        )));
+    let count = column_length(dim, columns_flat.len())?;
+    let mut sips = Vec::with_capacity(dim);
+    for column in columns_flat.chunks_exact(count) {
+        sips.push(rank_carrier(column.to_vec())?);
     }
-    let count = columns_flat.len() / dim;
-    let sips = columns_flat
-        .chunks_exact(count)
-        .map(|column| rank_carrier(column.to_vec()))
-        .collect::<Result<Vec<Sip>, JsValue>>()?;
     let refs: Vec<&Sip> = sips.iter().collect();
-    rank::spearman_matrix(&refs)
-        .map(flatten_row_major)
-        .map_err(js_err)
+    let matrix = rank::spearman_matrix(&refs).map_err(js_err)?;
+    Ok(flatten_row_major(&matrix))
 }
 
 // ---------------------------------------------------------------------------
 // 8. Stored-array -> Virtual Conversion Export (kernel `convert` module)
 // ---------------------------------------------------------------------------
 
-/// Result of `convertToVirtual`: the new virtual version in both JSON
-/// shapes, and the before/after comparison that judges the conversion.
-/// All fields are read-only; each read copies the value out of WASM memory.
-/// Call `free()` when done.
+/// Result of `convertToVirtual`: the fitted virtual group as numbers, and
+/// the before/after comparison that judges the conversion. All fields are
+/// read-only; each read copies the value out of WASM memory. Call `free()`
+/// when done.
 #[wasm_bindgen(getter_with_clone)]
 pub struct WasmConversion {
-    /// The new version as pure SIPmath 3.1 JSON (no `sipkit` block).
-    #[wasm_bindgen(readonly, js_name = "sipmathJson")]
-    pub sipmath_json: String,
-    /// The new version as a sipkit bundle (SIPmath 3.1 JSON plus the
-    /// `sipkit` block: provenance, trial window, group plan).
-    #[wasm_bindgen(readonly, js_name = "bundleJson")]
-    pub bundle_json: String,
-    /// Import notes for the source document: what the lenient SIPmath
-    /// import skipped or assumed.
-    #[wasm_bindgen(readonly)]
-    pub notes: Vec<String>,
-    /// The kernel's statement of how the conversion loses information.
-    #[wasm_bindgen(readonly)]
-    pub lossiness: String,
     /// Names of the converted SIPs; the order of every row below.
     #[wasm_bindgen(readonly)]
     pub names: Vec<String>,
+    /// Coefficients per fitted Metalog: the row length of `coefficients`.
+    #[wasm_bindgen(readonly)]
+    pub terms: u32,
+    /// Row-major, one row of `terms` Metalog coefficients per name. Evaluate
+    /// them with the bounds the conversion was given.
+    #[wasm_bindgen(readonly)]
+    pub coefficients: Vec<f64>,
+    /// Row-major `n * n` Gaussian correlation matrix the group draws with,
+    /// calibrated from the stored Spearman matrix; `[1]` for a single SIP.
+    #[wasm_bindgen(readonly)]
+    pub correlation: Vec<f64>,
+    /// One row `[entity, varId, seed3, seed4]` per name: the HDR stream each
+    /// marginal draws from, in the layout `gaussianCopulaBatch` takes.
+    #[wasm_bindgen(readonly, js_name = "seedsFlat")]
+    pub seeds_flat: Vec<u32>,
+    /// The kernel's statement of how the conversion loses information.
+    #[wasm_bindgen(readonly)]
+    pub lossiness: String,
     /// Row-major, one row `[P10, P50, P90]` per name: the stored trials.
     #[wasm_bindgen(readonly, js_name = "storedPercentiles")]
     pub stored_percentiles: Vec<f64>,
@@ -735,27 +758,39 @@ pub struct WasmConversion {
     pub spearman_after: Vec<f64>,
 }
 
-/// Converts the stored-array SIPs (`SIP_Array`, inline `"type": "array"`) of
-/// a SIPmath 3.1 library to one virtual group — Metalog marginals of `terms`
-/// terms fitted to each array, coupled by a Gaussian copula calibrated from
-/// their Spearman matrix — as a new version of the library.
+/// The conversion runs on a throwaway kernel bundle holding only the stored
+/// arrays; these fill its required fields and are never returned.
+const CONVERSION_PLACEHOLDER: &str = "convertToVirtual";
+
+/// Converts aligned stored trial arrays to one virtual group: a Metalog of
+/// `terms` terms fitted to each array, coupled by a Gaussian copula
+/// calibrated from their Spearman matrix. Numbers in, numbers out: no JSON.
 ///
-/// The seeds are the new group's HDR seed set (dimension `i` draws from
-/// `varId + i`); the bounds apply to every fitted marginal, as in
-/// `metalogBatch`. Groups already in the library are carried over.
+/// `columns_flat` is **column-major** with `names.length` columns of equal
+/// length, as in `spearmanMatrix`. The seeds are the group's HDR seed set
+/// (dimension `i` draws from `varId + i`); the bounds apply to every fitted
+/// marginal, as in `metalogBatch`.
+///
+/// The virtual trials behind the comparison are counters `1..=count` of
+/// `gaussianCopulaBatch(n, 1, count, seedsFlat, choleskyDecompose(n,
+/// correlation))`, each layer through `metalogBatch` with its coefficient
+/// row and the same bounds. A single SIP has no copula: it is the direct
+/// draw `hdrMetalogBatch` over its one seed row.
 ///
 /// **Lossy**: the result carries the comparison (percentiles and Spearman
 /// before and after) and the kernel's lossiness statement; judging it is
 /// the caller's decision.
 ///
-/// Throws an `Error` with the kernel's message when the text is not a SIPmath
-/// 3.1 library, when it holds no stored SIPs, when stored SIPs differ in length
-/// or one is constant, when a trial is at or beyond a bound, and when the
-/// seed set or group name collides with an existing group.
+/// Throws an `Error` when `names` is empty or the length is not a positive
+/// multiple of `names.length`, and with the kernel's message for an empty
+/// or duplicate name, a non-finite trial, a constant column, a trial at or
+/// beyond a bound, a fit that fails, or a calibrated matrix that is not
+/// positive semidefinite.
 #[wasm_bindgen(js_name = "convertToVirtual")]
 #[allow(clippy::too_many_arguments)]
 pub fn convert_to_virtual(
-    sipmath_json: &str,
+    names: Vec<String>,
+    columns_flat: &[f64],
     entity: f64,
     var_id: f64,
     seed3: f64,
@@ -763,22 +798,63 @@ pub fn convert_to_virtual(
     terms: f64,
     lower_bound: Option<f64>,
     upper_bound: Option<f64>,
-    group_name: String,
 ) -> Result<WasmConversion, JsValue> {
     let options = ConversionOptions {
         seeds: seeds(entity, var_id, seed3, seed4)?,
         terms: int_arg("terms", terms, MAX_TERMS as u32)? as usize,
         bounds: metalog_bounds(lower_bound, upper_bound),
-        group_name,
+        group_name: CONVERSION_PLACEHOLDER.to_string(),
     };
-    let (source, notes) =
-        Slurp::from_sipmath_json(sipmath_json, &HashMap::new()).map_err(js_err)?;
+    let dim = names.len();
+    if dim == 0 {
+        return Err(js_err("names must not be empty"));
+    }
+    let count = column_length(dim, columns_flat.len())?;
+    let mut stored = Vec::with_capacity(dim);
+    for (name, column) in names.into_iter().zip(columns_flat.chunks_exact(count)) {
+        stored.push(StoredSip::new(name, column.to_vec(), placeholder_id()).map_err(js_err)?);
+    }
+    let source = Slurp::new(
+        CONVERSION_PLACEHOLDER.to_string(),
+        "1".to_string(),
+        Provenance {
+            source: CONVERSION_PLACEHOLDER.to_string(),
+            retrieved: String::new(),
+            method: String::new(),
+        },
+        count,
+        1,
+        Vec::new(),
+        stored,
+    )
+    .map_err(js_err)?;
     let conversion = source.to_virtual(options).map_err(js_err)?;
-    let report = conversion.report;
 
-    let mut names = Vec::with_capacity(report.per_sip.len());
-    let mut stored_percentiles = Vec::with_capacity(report.per_sip.len() * 3);
-    let mut virtual_percentiles = Vec::with_capacity(report.per_sip.len() * 3);
+    // The source had no groups, so the one group is the converted one.
+    let group = conversion
+        .slurp
+        .groups
+        .into_iter()
+        .next()
+        .ok_or_else(|| js_err("conversion produced no virtual group"))?;
+    let terms = group.marginals[0].metalog.coefficients().len();
+    let mut coefficients = Vec::with_capacity(dim * terms);
+    let mut seeds_flat = Vec::with_capacity(dim * 4);
+    for (i, marginal) in group.marginals.iter().enumerate() {
+        coefficients.extend_from_slice(marginal.metalog.coefficients());
+        // The kernel's group rule: dimension `i` draws from `var_id + i`.
+        seeds_flat.extend([
+            group.seeds.entity,
+            group.seeds.var_id + i as u32,
+            group.seeds.seed3,
+            group.seeds.seed4,
+        ]);
+    }
+
+    let report = conversion.report;
+    let mut names = Vec::with_capacity(dim);
+    let mut stored_percentiles = Vec::with_capacity(dim * 3);
+    let mut virtual_percentiles = Vec::with_capacity(dim * 3);
     for row in report.per_sip {
         names.push(row.name);
         stored_percentiles.extend([row.stored_p10, row.stored_p50, row.stored_p90]);
@@ -786,14 +862,19 @@ pub fn convert_to_virtual(
     }
 
     Ok(WasmConversion {
-        sipmath_json: conversion.slurp.to_sipmath_json().map_err(js_err)?,
-        bundle_json: conversion.slurp.to_json().map_err(js_err)?,
-        notes,
-        lossiness: report.lossiness.to_string(),
         names,
+        terms: terms as u32,
+        coefficients,
+        // A single SIP is a direct draw: the kernel stores no matrix.
+        correlation: match &group.correlation {
+            Some(matrix) => flatten_row_major(matrix),
+            None => vec![1.0],
+        },
+        seeds_flat,
+        lossiness: report.lossiness.to_string(),
         stored_percentiles,
         virtual_percentiles,
-        spearman_before: flatten_row_major(report.spearman_before),
-        spearman_after: flatten_row_major(report.spearman_after),
+        spearman_before: flatten_row_major(&report.spearman_before),
+        spearman_after: flatten_row_major(&report.spearman_after),
     })
 }

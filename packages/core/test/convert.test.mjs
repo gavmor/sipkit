@@ -5,15 +5,19 @@ import {
   choleskyDecompose,
   convertToVirtual,
   gaussianCopulaBatch,
+  hdrMetalogBatch,
   initSync,
   metalogBatch,
   spearman,
+  spearmanMatrix,
 } from '../kernel/sipkit_wasm.js';
 
 initSync({ module: readFileSync(new URL('../kernel/sipkit_wasm_bg.wasm', import.meta.url)) });
 
 const TRIALS = 10_000;
 const NAMES = ['need', 'deaths'];
+const TERMS = 3;
+const SEEDS = [1956, 10, 0, 0];
 
 // The stored pair of `crates/sipkit/tests/convert.rs`: two Lower(0) Metalogs
 // drawn through a Gaussian copula at rho 0.5 with one seed set.
@@ -25,29 +29,32 @@ const storedColumns = () => {
   );
 };
 
-// A SIPmath 3.1 library of stored arrays, in the shape the kernel's
-// `to_sipmath_json` emits them: `SIP_Array` nodes with inline trials, read
-// by position through an `Index` rng.
-const storedLibrary = (columns, { coherenceId } = {}) =>
-  JSON.stringify({
-    name: 'test-bundle',
-    objectType: 'sipModel',
-    libraryType: 'SIPmath 3.1',
-    version: '1',
-    dateCreated: '2026-12-16',
-    provenance: 'test',
-    PM_Trials: TRIALS,
-    U01: { rng: [{ name: 'indexRng', function: 'Index', arguments: { counter: 'PM_Index' } }] },
-    sips: columns.map((column, i) => ({
-      name: NAMES[i],
-      ref: { source: 'rng', name: 'indexRng' },
-      function: 'SIP_Array',
-      arguments: { type: 'array', value: [...column] },
-      ...(coherenceId ? { metadata: { coherenceId } } : {}),
-    })),
-  });
+const columnMajor = (columns) => {
+  const flat = new Float64Array(columns.reduce((n, column) => n + column.length, 0));
+  let offset = 0;
+  for (const column of columns) {
+    flat.set(column, offset);
+    offset += column.length;
+  }
+  return flat;
+};
 
-const convert = (json) => convertToVirtual(json, 1956, 10, 0, 0, 3, 0, undefined, 'converted');
+// Lower(0) fits, as for the counts the stored pair models.
+const convert = (names, columns) =>
+  convertToVirtual(names, columnMajor(columns), ...SEEDS, TERMS, 0, undefined);
+
+// The kernel's percentile: nearest rank.
+const percentiles = (column) => {
+  const sorted = Float64Array.from(column).sort();
+  return [0.1, 0.5, 0.9].map((p) => sorted[Math.ceil(p * sorted.length) - 1]);
+};
+
+const assertClose = (got, want, tolerance, label) => {
+  assert.equal(got.length, want.length, label);
+  want.forEach((w, i) => {
+    assert.ok(Math.abs(got[i] - w) <= tolerance * Math.abs(w), `${label}[${i}]: got ${got[i]}, want ${w}`);
+  });
+};
 
 // The kernel throws an `Error` whose message is its own.
 const throwsError = (fn, pattern) =>
@@ -57,56 +64,31 @@ const throwsError = (fn, pattern) =>
     return true;
   });
 
-test('convertToVirtual replaces stored arrays with a fitted copula group', () => {
+test('convertToVirtual fits a Metalog per column and a copula from their rank correlation', () => {
   const columns = storedColumns();
-  const conversion = convert(storedLibrary(columns, { coherenceId: 'ab'.repeat(32) }));
+  const conversion = convert(NAMES, columns);
   try {
     assert.deepEqual(conversion.names, NAMES);
-    // Every stored SIP carried its id, so the lenient import had nothing to report.
-    assert.deepEqual(conversion.notes, []);
-
-    // The new version: no stored arrays left, one Gaussian copula over both SIPs.
-    const library = JSON.parse(conversion.sipmathJson);
-    assert.equal(library.name, 'test-bundle');
-    assert.equal(library.version, '2');
-    assert.equal(library.PM_Trials, TRIALS);
-    assert.deepEqual(library.sips.map((s) => s.name), NAMES);
-    for (const sip of library.sips) {
-      assert.equal(sip.function, 'Metalog_1_0');
-      assert.equal(sip.arguments.aCoefficients.length, 3);
-      assert.equal(sip.arguments.lowerBound, 0);
-      assert.deepEqual([sip.ref.source, sip.ref.name], ['copula', 'converted']);
-    }
-    assert.equal(library.U01.copula.length, 1);
-    assert.equal(library.U01.copula[0].function, 'GaussianCopula');
-    assert.equal(library.sipkit, undefined);
-    assert.ok(!conversion.sipmathJson.includes('SIP_Array'));
-
-    // The bundle is the same version plus the sipkit block.
-    const bundle = JSON.parse(conversion.bundleJson);
-    assert.equal(bundle.sipkit.format, 'sipkit-slurp/1');
-    assert.deepEqual(bundle.sipkit.groups, [{ name: 'converted', marginals: NAMES }]);
-    assert.deepEqual(bundle.sips, library.sips);
+    assert.equal(conversion.terms, TERMS);
+    assert.ok(conversion.coefficients instanceof Float64Array);
+    assert.equal(conversion.coefficients.length, NAMES.length * TERMS);
+    assert.ok(conversion.seedsFlat instanceof Uint32Array);
+    // One HDR stream per marginal: `varId + i`.
+    assert.deepEqual([...conversion.seedsFlat], [1956, 10, 0, 0, 1956, 11, 0, 0]);
 
     // Percentiles, one [P10, P50, P90] row per name. The Metalog fit smooths
     // the empirical quantiles: 5% relative is the kernel acceptance tolerance.
     const stored = conversion.storedPercentiles;
     const virtual = conversion.virtualPercentiles;
-    assert.equal(stored.length, NAMES.length * 3);
+    assert.deepEqual([...stored], columns.flatMap(percentiles));
     assert.equal(virtual.length, NAMES.length * 3);
-    columns.forEach((column, i) => {
-      const sorted = Float64Array.from(column).sort();
-      // Nearest-rank percentiles of the stored trials themselves.
-      assert.deepEqual(
-        [...stored.subarray(i * 3, i * 3 + 3)],
-        [0.1, 0.5, 0.9].map((p) => sorted[Math.ceil(p * TRIALS) - 1]),
-      );
+    NAMES.forEach((name, i) => {
       const [p10, p50, p90] = virtual.subarray(i * 3, i * 3 + 3);
-      assert.ok(p10 < p50 && p50 < p90, `${NAMES[i]}: virtual quantiles out of order`);
+      assert.ok(p10 < p50 && p50 < p90, `${name}: virtual quantiles out of order`);
       const storedP50 = stored[i * 3 + 1];
       assert.ok(
         Math.abs(p50 - storedP50) <= 0.05 * Math.abs(storedP50),
-        `${NAMES[i]}: stored P50 ${storedP50} vs virtual ${p50}`,
+        `${name}: stored P50 ${storedP50} vs virtual ${p50}`,
       );
     });
 
@@ -126,51 +108,87 @@ test('convertToVirtual replaces stored arrays with a fitted copula group', () =>
       assert.ok(Math.abs(after[k] - before[k]) <= 0.05, `Spearman moved ${before[k]} -> ${after[k]}`);
     }
 
+    // The copula's correlation is the stored Spearman calibrated to a
+    // Gaussian rho, 2 sin(pi s / 6): close to the 0.5 the pair was drawn at.
+    const rho = conversion.correlation[1];
+    assert.deepEqual([...conversion.correlation], [1, rho, rho, 1]);
+    assert.ok(Math.abs(rho - 2 * Math.sin((Math.PI * before[1]) / 6)) < 1e-12, `rho ${rho}`);
+    assert.ok(Math.abs(rho - 0.5) <= 0.05, `rho ${rho}`);
+
     assert.match(conversion.lossiness, /^Lossy: /);
-
-    // The result has nothing left to convert.
-    throwsError(
-      () => convert(conversion.sipmathJson),
-      /^conversion needs stored SIPs: the source bundle has none$/,
-    );
   } finally {
     conversion.free();
   }
 });
 
-test('convertToVirtual notes the ids it mints for a plain SIPmath library', () => {
-  const conversion = convert(storedLibrary(storedColumns()));
+test('the returned group reproduces the virtual trials through the batch endpoints', () => {
+  const conversion = convert(NAMES, storedColumns());
   try {
-    assert.deepEqual(
-      conversion.notes,
-      NAMES.map((name) => `minted a fresh stored id for "${name}" (file carries none)`),
+    const n = NAMES.length;
+    const { terms, coefficients } = conversion;
+    const l = choleskyDecompose(n, conversion.correlation);
+    const u = gaussianCopulaBatch(n, 1, TRIALS, conversion.seedsFlat, l);
+    const drawn = NAMES.map((_, d) =>
+      metalogBatch(
+        u.subarray(d * TRIALS, (d + 1) * TRIALS),
+        coefficients.subarray(d * terms, (d + 1) * terms),
+        0,
+        undefined,
+        0,
+      ),
     );
-    assert.deepEqual(conversion.names, NAMES);
+    assertClose(drawn.flatMap(percentiles), [...conversion.virtualPercentiles], 1e-12, 'percentiles');
+    assertClose(spearmanMatrix(n, columnMajor(drawn)), [...conversion.spearmanAfter], 1e-12, 'Spearman');
   } finally {
     conversion.free();
   }
 });
 
-test('convertToVirtual throws the kernel error for input it cannot convert', () => {
+test('convertToVirtual turns a single column into a direct draw', () => {
+  const [column] = storedColumns();
+  const conversion = convert(['solo'], [column]);
+  try {
+    assert.deepEqual(conversion.names, ['solo']);
+    assert.deepEqual([...conversion.correlation], [1]);
+    assert.deepEqual([...conversion.seedsFlat], SEEDS);
+    assert.deepEqual([...conversion.spearmanBefore], [1]);
+    assert.deepEqual([...conversion.spearmanAfter], [1]);
+    assert.deepEqual([...conversion.storedPercentiles], percentiles(column));
+    // No copula: the trials are the Metalog over the one HDR stream.
+    const drawn = hdrMetalogBatch(1, TRIALS, ...SEEDS, conversion.coefficients, 0, undefined, 0);
+    assertClose(percentiles(drawn), [...conversion.virtualPercentiles], 1e-12, 'percentiles');
+  } finally {
+    conversion.free();
+  }
+});
+
+test('convertToVirtual throws for input it cannot convert', () => {
   const columns = storedColumns();
-  const json = storedLibrary(columns);
-  throwsError(() => convert('{'), /invalid JSON/);
-  throwsError(() => convert(JSON.stringify({ name: 'm' })), /objectType/);
+  const flat = columnMajor(columns);
+  const withBad = (value) => {
+    const bad = Float64Array.from(flat);
+    bad[TRIALS + 7] = value;
+    return bad;
+  };
+  const run = (names, data, { seeds = SEEDS, terms = TERMS, lower = 0 } = {}) =>
+    () => convertToVirtual(names, data, ...seeds, terms, lower, undefined);
+
+  throwsError(run([], flat), /^names must not be empty$/);
+  throwsError(run(['a', 'b', 'c'], flat), /positive multiple of 3 elements .* got 20000$/);
+  throwsError(run(NAMES, new Float64Array(0)), /positive multiple of 2/);
+  throwsError(run(['need', 'need'], flat), /duplicate SIP name "need"/);
+  throwsError(run(['need', ''], flat), /name must be non-empty/);
+  throwsError(run(NAMES, withBad(Number.NaN)), /^trial 7 must be finite, got NaN$/);
+  throwsError(run(NAMES, withBad(Infinity)), /trial 7 must be finite/);
   throwsError(
-    () => convert(storedLibrary([columns[0], columns[1].subarray(0, 100)])),
-    /stored SIPs must share one trial count: expected 10000, got 100/,
-  );
-  throwsError(
-    () => convert(storedLibrary([columns[0], new Float64Array(TRIALS).fill(2)])),
-    /constant input/,
+    run(NAMES, columnMajor([columns[0], new Float64Array(TRIALS).fill(2)])),
+    /^rank correlation is undefined for a constant input/,
   );
   // A stored trial at or below the lower bound is a fit error, never clipped.
-  throwsError(
-    () => convertToVirtual(json, 1956, 10, 0, 0, 3, 1e6, undefined, 'converted'),
-    /outside the fitted bounds/,
-  );
-  throwsError(() => convertToVirtual(json, 1956, 10, 0, 0, 1, 0, undefined, 'converted'), /term/);
-  throwsError(() => convertToVirtual(json, 1956, 10, 0, 0, 2.5, 0, undefined, 'converted'), /terms/);
-  throwsError(() => convertToVirtual(json, 1956, -1, 0, 0, 3, 0, undefined, 'converted'), /varId/);
-  throwsError(() => convertToVirtual(json, 1956, 10, 0, 0, 3, 0, undefined, ''), /group name/);
+  throwsError(run(NAMES, flat, { lower: 1e6 }), /outside the fitted bounds/);
+  throwsError(run(NAMES, flat, { terms: 1 }), /term/);
+  throwsError(run(NAMES, flat, { terms: 2.5 }), /^terms must be an integer/);
+  throwsError(run(NAMES, flat, { seeds: [1956, -1, 0, 0] }), /^varId must be an integer/);
+  // The second marginal would draw from varId + 1, past the seed range.
+  throwsError(run(NAMES, flat, { seeds: [1956, 99_999_999, 0, 0] }), /exceeds MAX_SEED/);
 });
