@@ -5,8 +5,8 @@
  *
  * This module imports nothing, so a consumer that wants only a constant
  * (`import { MAX_SEED } from "@gavmor/sipkit-core"`) does not bundle Zod or
- * the schemas: the package is marked `"sideEffects": false`, and `index.ts`
- * only re-exports these names.
+ * the schemas. That takes three things together: this module, the package's
+ * `"sideEffects": false`, and an `index.ts` that only re-exports.
  */
 
 export const MAX_SEED = 99_999_999;
