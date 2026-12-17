@@ -43,6 +43,37 @@ test('hdrBatch rejects non-integer and out-of-range inputs', () => {
   assert.ok(hdrBatch(MAX_SEED, 1, MAX_SEED, MAX_SEED, MAX_SEED, MAX_SEED)[0] > 0);
 });
 
+test('every kind of failure is thrown as an Error carrying its message', () => {
+  const thrown = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+    return assert.fail('did not throw');
+  };
+  const cases = [
+    // An argument refused by the bindings' integer check.
+    [() => hdrBatch(1.5, 1, 1, 2, 3, 4), 'startCounter must be an integer in [0, 99999999], got 1.5'],
+    // A kernel error, thrown with its own text.
+    [
+      () => metalogBatch(Float64Array.of(0.5), Float64Array.of(1), undefined, undefined, 0),
+      'metalog needs 2 to 16 coefficients, got 1',
+    ],
+    // A message written in the bindings.
+    [
+      () => lookupBatch(Float64Array.of(0.5), new Float64Array(0), new Float64Array(0)),
+      'Lookup table cutoffs and values must be non-empty and have equal length',
+    ],
+    [() => hdrBatch(MAX_SEED, 2, 1, 2, 3, 4), 'Last trial counter (100000000) exceeds MAX_SEED (99999999)'],
+  ];
+  for (const [fn, message] of cases) {
+    const e = thrown(fn);
+    assert.ok(e instanceof Error, `threw ${typeof e}: ${e}`);
+    assert.equal(e.message, message);
+  }
+});
+
 test('metalogBatch matches the quantile parity vectors', () => {
   for (const c of fixture('metalog-quantile.json').cases) {
     const ys = Float64Array.from(c.points, (p) => p.y);
@@ -83,6 +114,53 @@ test('fitMetalogFromQuantiles recovers the Ukraine UCDP quantiles', () => {
   // Unbounded fit on the same points is a different distribution.
   const aUnbounded = fitMetalogFromQuantiles(ys, xs, 3, undefined);
   assert.notDeepEqual([...aUnbounded], [...a]);
+});
+
+test('fitMetalogFromQuantiles fits upper-bounded and bounded Metalogs', () => {
+  // Three points, three terms: the least-squares fit interpolates them.
+  const ys = Float64Array.of(0.1, 0.5, 0.9);
+  const cases = [
+    { xs: Float64Array.of(20, 60, 85), lower: undefined, upper: 100 },
+    { xs: Float64Array.of(0.2, 0.5, 0.9), lower: 0, upper: 1 },
+    { xs: Float64Array.of(-40, -5, 30), lower: -50, upper: 50 },
+  ];
+  for (const { xs, lower, upper } of cases) {
+    const a = fitMetalogFromQuantiles(ys, xs, 3, lower, upper);
+    assert.equal(a.length, 3);
+    const back = metalogBatch(ys, a, lower, upper, 0);
+    xs.forEach((x, i) => {
+      assert.ok(
+        Math.abs(back[i] - x) <= 1e-9 * Math.abs(x),
+        `[${lower}, ${upper}] y=${ys[i]}: got ${back[i]}, want ${x}`,
+      );
+    });
+    // The upper bound selects a different fit from the one without it.
+    assert.notDeepEqual([...a], [...fitMetalogFromQuantiles(ys, xs, 3, lower)]);
+  }
+});
+
+test('fitMetalogFromQuantiles without an upper bound is the lower-bounded or unbounded fit', () => {
+  const ys = Float64Array.of(0.1, 0.5, 0.9);
+  const xs = Float64Array.of(87_321, 94_741, 140_889);
+  for (const lower of [0, undefined]) {
+    const a = fitMetalogFromQuantiles(ys, xs, 3, lower);
+    assert.deepEqual([...fitMetalogFromQuantiles(ys, xs, 3, lower, undefined)], [...a]);
+    const back = metalogBatch(ys, a, lower, undefined, 0);
+    xs.forEach((x, i) => assert.ok(Math.abs(back[i] - x) <= 1e-9 * x, `lower=${lower} y=${ys[i]}`));
+  }
+});
+
+test('fitMetalogFromQuantiles rejects values at or beyond a bound', () => {
+  const ys = Float64Array.of(0.1, 0.5, 0.9);
+  const outside = /outside the fitted bounds/;
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(20, 60, 100), 3, undefined, 100), outside);
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(20, 60, 101), 3, undefined, 100), outside);
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(0, 0.5, 0.9), 3, 0, 1), outside);
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(0.2, 0.5, 1), 3, 0, 1), outside);
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(0.2, 0.5, 1.5), 3, 0, 1), outside);
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(-0.1, 0.5, 0.9), 3, 0, 1), outside);
+  // Bounds must be ordered.
+  assert.throws(() => fitMetalogFromQuantiles(ys, Float64Array.of(0.2, 0.5, 0.9), 3, 1, 0));
 });
 
 test('fitMetalogFromQuantiles rejects bad input', () => {
