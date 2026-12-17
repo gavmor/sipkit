@@ -58,7 +58,7 @@ This module formalizes the pieces that are algebra, not I/O.
   reproduction, and the SIPmath 3.1 compatibility verdict
   (`slurp.rs` tests).
 - Content hashing is not covered here: it is not a responsibility
-  of this library and is being removed from sipkit.
+  of this library and is not part of sipkit.
 -/
 
 

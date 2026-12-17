@@ -28,8 +28,8 @@
 //!   they must not share an id. The marginals are *not* part of the id —
 //!   the alignment lives in the uniforms, so two SIPs through different
 //!   marginals from the same uniforms are still row-aligned.
-//!   Canonicalization follows #15's rule: exact float representation
-//!   (`to_bits`), length-prefixed, domain-tagged; the digest uses the
+//!   Canonicalization uses exact float representation (`to_bits`),
+//!   length-prefixed, domain-tagged; the digest uses the
 //!   `sha2` crate, an established hash implementation, not a hand-rolled
 //!   one. Because the id is deterministic in the generator inputs, it
 //!   survives save/load (#14) whenever the bundle persists those inputs.
@@ -45,10 +45,10 @@
 //!   failure this id exists to prevent. It is still a *claim by the
 //!   constructor*, not something sipkit can verify from the data: a
 //!   re-sorted column keeps its id, and the id cannot prove row alignment
-//!   or "same run". The content hash (#15) and rank correlation (#16) are
-//!   the diagnostics for that, not the id. Whether a stored id survives
-//!   save/load is #14's question (its acceptance criteria now require
-//!   save, load, and the id is equal).
+//!   or "same run". Rank correlation (#16) is a diagnostic for coupling,
+//!   not for row alignment. Whether a stored id survives save/load is
+//!   #14's question (its acceptance criteria now require save, load, and
+//!   the id is equal).
 //!
 //! The jug stories driving this are gavmor/jug#97 (refuse a stored-array
 //! SLURP with unequal trial counts), #98 (refuse single-SIP edits inside
@@ -86,7 +86,6 @@ use std::fmt;
 
 use sha2::{Digest, Sha256};
 
-use crate::content_hash::{ContentHash, hash_trials};
 use crate::copula::{CopulaError, GaussianCopula};
 use crate::hdr::{HdrError, HdrSeeds, hdr_fill};
 use crate::metalog::Metalog;
@@ -433,16 +432,6 @@ impl Sip {
         self.coherence
     }
 
-    /// The content hash of this SIP's trials (#15): a SHA-256 digest
-    /// of the canonical trial bytes — trial count and each trial
-    /// exactly, in trial order. The hash covers the trials only, not
-    /// the coherence id (see the `content_hash` module docs). It shows
-    /// a copy is unmodified; it does NOT show row alignment, "same
-    /// run", or coherence.
-    pub fn content_hash(&self) -> ContentHash {
-        hash_trials(&self.trials)
-    }
-
     /// Empirical percentile by nearest-rank on the sorted trials (cached
     /// at construction); a typed error unless `0 < p < 1`. The rank math
     /// is unchanged from the pre-cache version.
@@ -724,8 +713,8 @@ mod tests {
     }
 
     /// A re-sorted column keeps its id: the id is the constructor's claim,
-    /// not a content check. #15 (hash) and #16 (rank correlation) are the
-    /// diagnostics for reordering, not the id.
+    /// not a content check. Rank correlation (#16) diagnoses coupling, not
+    /// the id.
     #[test]
     fn resorted_column_keeps_id() {
         let id = fresh_id();
@@ -787,10 +776,10 @@ mod tests {
         ));
     }
 
-    /// `to_hex` is the lowercase hex of the id's own 32 bytes, as
-    /// `ContentHash::to_hex` is of its digest, so `Display`, `Debug` and the
-    /// `Incoherent` message show the id that `as_bytes` and a persisted
-    /// bundle carry. (It once printed the hex of the SHA-256 of those bytes.)
+    /// `to_hex` is the lowercase hex of the id's own 32 bytes, so `Display`,
+    /// `Debug` and the `Incoherent` message show the id that `as_bytes` and a
+    /// persisted bundle carry. (It once printed the hex of the SHA-256 of those
+    /// bytes.)
     #[test]
     fn coherence_id_hex_is_the_hex_of_its_bytes() {
         let mut bytes = [0u8; 32];
