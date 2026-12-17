@@ -14,9 +14,10 @@
 //! A rank correlation is a diagnostic, not proof. It cannot show row
 //! alignment or that two SIPs came from the same run: two independent
 //! draws from the same copula have the same expected correlation as one
-//! coherent pair. The coherence identity (#12) is what says "same set";
-//! the content hash (#15) is what says "unmodified". Spearman says
-//! only "the dependence looks like the copula says it should".
+//! coherent pair. The coherence identity (#12) is what says "same set".
+//! Whether a saved file is unmodified is checked on the saved bytes
+//! outside this crate. Spearman says only "the dependence looks like
+//! the copula says it should".
 //!
 //! ## Ties
 //!
