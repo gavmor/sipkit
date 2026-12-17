@@ -282,7 +282,7 @@ fn calibrate_matrix(spearman: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// the probabilities are distinct and inside `(0, 1)`.
 fn empirical_points(trials: &[f64]) -> Vec<(f64, f64)> {
     let mut sorted = trials.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).expect("trials are finite"));
+    crate::sort_finite(&mut sorted);
     let n = sorted.len() as f64;
     sorted
         .into_iter()

@@ -1,6 +1,6 @@
 [package]
 name = "sipkit-wasm"
-version = "0.2.1"
+version = "0.2.2"
 description = "wasm-bindgen bindings for the sipkit kernel"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,3 +15,10 @@ crate-type = ["cdylib", "rlib"]
 sipkit = { path = "../sipkit" }
 # Must equal the installed wasm-bindgen-cli version.
 wasm-bindgen = "=0.2.129"
+
+[features]
+default = ["kernel", "convert"]
+# The page-load binary: every endpoint but the conversion.
+kernel = []
+# The lazily loaded binary: `convertToVirtual` alone.
+convert = []

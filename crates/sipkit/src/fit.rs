@@ -143,7 +143,7 @@ fn transform_value(bounds: MetalogBounds, x: f64, index: usize) -> Result<f64, F
 /// Duplicated probabilities would put two identical rows in the design.
 fn check_unique_probabilities(points: &[(f64, f64)]) -> Result<(), FitError> {
     let mut ys: Vec<f64> = points.iter().map(|p| p.0).collect();
-    ys.sort_by(|a, b| a.partial_cmp(b).expect("probabilities are finite"));
+    crate::sort_finite(&mut ys);
     for w in ys.windows(2) {
         if w[0] == w[1] {
             let index = points.iter().position(|p| p.0 == w[0]).unwrap_or(0);

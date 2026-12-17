@@ -79,20 +79,41 @@ fn ranks(xs: &[f64]) -> Vec<f64> {
     r
 }
 
-/// Pearson correlation of two equal-length slices. Callers guarantee
-/// both slices have non-zero variance.
-fn pearson(a: &[f64], b: &[f64]) -> f64 {
-    let n = a.len() as f64;
-    let ma = a.iter().sum::<f64>() / n;
-    let mb = b.iter().sum::<f64>() / n;
+/// A column's ranks centred on their mean, with the sum of squares of
+/// that centring: everything about one column that Pearson needs and
+/// that does not depend on the other column of the pair.
+struct Centered {
+    deviations: Vec<f64>,
+    variance_sum: f64,
+}
+
+impl Centered {
+    /// Centre the ranks of `xs`. `xs` must be non-empty, finite and
+    /// non-constant, as everywhere in this module.
+    fn of_ranks(xs: &[f64]) -> Self {
+        let r = ranks(xs);
+        let mean = r.iter().sum::<f64>() / r.len() as f64;
+        let deviations: Vec<f64> = r.iter().map(|x| x - mean).collect();
+        let variance_sum = deviations.iter().map(|d| d.powi(2)).sum::<f64>();
+        Self {
+            deviations,
+            variance_sum,
+        }
+    }
+}
+
+/// Pearson correlation of two equal-length centred columns. Callers
+/// guarantee both have non-zero variance. Every statistic is computed
+/// by the same operations in the same order for a pair and for a
+/// matrix, so a matrix entry is the same bits as `spearman` of that pair.
+fn pearson(a: &Centered, b: &Centered) -> f64 {
     let cov = a
+        .deviations
         .iter()
-        .zip(b.iter())
-        .map(|(x, y)| (x - ma) * (y - mb))
+        .zip(b.deviations.iter())
+        .map(|(x, y)| x * y)
         .sum::<f64>();
-    let va = a.iter().map(|x| (x - ma).powi(2)).sum::<f64>();
-    let vb = b.iter().map(|y| (y - mb).powi(2)).sum::<f64>();
-    cov / (va * vb).sqrt()
+    cov / (a.variance_sum * b.variance_sum).sqrt()
 }
 
 fn is_constant(xs: &[f64]) -> bool {
@@ -113,7 +134,10 @@ pub fn spearman(a: &Sip, b: &Sip) -> Result<f64, RankError> {
     if is_constant(a.trials()) || is_constant(b.trials()) {
         return Err(RankError::Constant);
     }
-    Ok(pearson(&ranks(a.trials()), &ranks(b.trials())))
+    Ok(pearson(
+        &Centered::of_ranks(a.trials()),
+        &Centered::of_ranks(b.trials()),
+    ))
 }
 
 /// Spearman correlation matrix for a whole coherent set: `matrix[i][j]`
@@ -121,14 +145,38 @@ pub fn spearman(a: &Sip, b: &Sip) -> Result<f64, RankError> {
 /// is 1.0 and the matrix is symmetric. An empty set gives an empty
 /// matrix. Any unequal-length or constant member is a typed error, as
 /// for [`spearman`].
+///
+/// Each member is ranked and centred once, not once per pair; entry
+/// `(i, j)` for `i <= j` is the same value as `spearman(sips[i],
+/// sips[j])`, bit for bit.
 pub fn spearman_matrix(sips: &[&Sip]) -> Result<Vec<Vec<f64>>, RankError> {
     let n = sips.len();
+    // Validate in the order the pairs would be visited, so the first
+    // error is the one pairwise `spearman` calls would have returned.
+    // The diagonal is included: a constant SIP errors instead of
+    // silently reporting 1.0.
+    let constant: Vec<bool> = sips.iter().map(|s| is_constant(s.trials())).collect();
+    for i in 0..n {
+        for j in i..n {
+            if sips[i].trial_count() != sips[j].trial_count() {
+                return Err(RankError::UnequalLengths {
+                    expected: sips[i].trial_count(),
+                    got: sips[j].trial_count(),
+                });
+            }
+            if constant[i] || constant[j] {
+                return Err(RankError::Constant);
+            }
+        }
+    }
+    let columns: Vec<Centered> = sips
+        .iter()
+        .map(|s| Centered::of_ranks(s.trials()))
+        .collect();
     let mut out = vec![vec![0.0; n]; n];
     for i in 0..n {
         for j in i..n {
-            // The diagonal goes through `spearman` too: a constant SIP
-            // errors instead of silently reporting 1.0.
-            let r = spearman(sips[i], sips[j])?;
+            let r = pearson(&columns[i], &columns[j]);
             out[i][j] = r;
             out[j][i] = r;
         }
@@ -290,6 +338,60 @@ mod tests {
         );
         assert_eq!(
             spearman_matrix(&[&constant]).unwrap_err(),
+            RankError::Constant
+        );
+    }
+
+    /// The matrix ranks each column once; every entry must still be the
+    /// same bits as the pairwise `spearman` of its two columns, ties and
+    /// the diagonal included.
+    #[test]
+    fn matrix_entries_are_bitwise_the_pairwise_spearman() {
+        let columns: Vec<Vec<f64>> = (0..4u32)
+            .map(|c| {
+                (0..50u32)
+                    .map(|t| {
+                        f64::from((t * (7 + 3 * c) + c * c * 5) % 17) / 3.0 + f64::from(t % (c + 2))
+                    })
+                    .collect()
+            })
+            .collect();
+        let sips: Vec<Sip> = columns
+            .into_iter()
+            .map(|c| Sip::new(c, fresh_id()).unwrap())
+            .collect();
+        let refs: Vec<&Sip> = sips.iter().collect();
+        let matrix = spearman_matrix(&refs).unwrap();
+        for i in 0..sips.len() {
+            for j in i..sips.len() {
+                let pair = spearman(&sips[i], &sips[j]).unwrap();
+                assert_eq!(matrix[i][j].to_bits(), pair.to_bits(), "({i}, {j})");
+                assert_eq!(matrix[j][i].to_bits(), pair.to_bits(), "({j}, {i})");
+            }
+        }
+    }
+
+    /// The first error is the one the old pair-by-pair loop (i, then
+    /// j >= i) reached first: a length mismatch at (0, 1) beats a
+    /// constant column 2, and a constant column 0 beats everything.
+    #[test]
+    fn matrix_reports_the_first_error_in_pair_order() {
+        let ok = Sip::new(vec![1.0, 2.0, 3.0], fresh_id()).unwrap();
+        let short = Sip::new(vec![1.0, 2.0], fresh_id()).unwrap();
+        let constant = Sip::new(vec![5.0, 5.0, 5.0], fresh_id()).unwrap();
+        assert_eq!(
+            spearman_matrix(&[&ok, &short, &constant]).unwrap_err(),
+            RankError::UnequalLengths {
+                expected: 3,
+                got: 2
+            }
+        );
+        assert_eq!(
+            spearman_matrix(&[&constant, &ok, &short]).unwrap_err(),
+            RankError::Constant
+        );
+        assert_eq!(
+            spearman_matrix(&[&ok, &constant, &short]).unwrap_err(),
             RankError::Constant
         );
     }
