@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import * as wasm from '@gavmor/sipkit-wasm';
+import * as wasm from '../kernel/sipkit_wasm.js';
 import { SipModelRunner, parseSipModel } from '../src/index.js';
 
-wasm.initSync({ module: readFileSync(new URL('../../wasm/pkg/sipkit_wasm_bg.wasm', import.meta.url)) });
+wasm.initSync({ module: readFileSync(new URL('../kernel/sipkit_wasm_bg.wasm', import.meta.url)) });
 
 const hdrRng = (name: string, varId: number) => ({
   name,

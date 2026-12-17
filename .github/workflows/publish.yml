@@ -20,6 +20,12 @@ jobs:
           cache: pnpm
           registry-url: https://npm.pkg.github.com
           scope: "@gavmor"
+      # The package carries the compiled kernel, so publishing builds it: same toolchain as ci.yml.
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned wasm-bindgen-cli
+        run: |
+          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' crates/sipkit-wasm/Cargo.toml)
+          cargo install wasm-bindgen-cli --version "$version" --locked
       - run: pnpm install --frozen-lockfile
       - name: Tag matches package version
         run: |

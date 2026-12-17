@@ -14,9 +14,6 @@ importers:
         specifier: ^3.25.76
         version: 3.25.76
     devDependencies:
-      '@gavmor/sipkit-wasm':
-        specifier: workspace:*
-        version: link:../wasm
       '@types/node':
         specifier: ^26.6.5
         version: 26.6.5
@@ -26,8 +23,6 @@ importers:
       vitest:
         specifier: ^5.0.5
         version: 5.0.5(@types/node@26.6.5)(vite@8.3.4(@types/node@26.6.5))
-
-  packages/wasm: {}
 
 packages:
 

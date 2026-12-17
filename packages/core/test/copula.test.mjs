@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import {
   choleskyDecompose,
   gaussianCopulaBatch,
@@ -8,9 +8,9 @@ import {
   metalogBatch,
   normalCdf,
   normalQuantile,
-} from '../pkg/sipkit_wasm.js';
+} from '../kernel/sipkit_wasm.js';
 
-initSync({ module: readFileSync(new URL('../pkg/sipkit_wasm_bg.wasm', import.meta.url)) });
+initSync({ module: readFileSync(new URL('../kernel/sipkit_wasm_bg.wasm', import.meta.url)) });
 
 const pearson = (xs, ys) => {
   const n = xs.length;
