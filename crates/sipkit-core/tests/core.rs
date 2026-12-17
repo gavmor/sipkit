@@ -5,9 +5,10 @@ use sipkit_core::bytes::{
     COHERENCE_DOMAIN, canonical_stored_bytes, canonical_virtual_prefix, hex_decode_32, hex_encode,
 };
 use sipkit_core::hdr::{
-    HdrError, HdrSeeds, MAX_SEED, Offsets, check_seeds, check_window, dim_seeds, hdr_bits,
+    HdrError, HdrSeeds, MAX_SEED, Offsets, bits_scalar, check_seeds, check_window, dim_seeds,
+    hdr_bits,
 };
-use sipkit_core::seeds::{SeedSetMismatch, seed_sets_overlap, shared_seed_set};
+use sipkit_core::seeds::{SeedSetMismatch, seed_sets_overlap, shared_seed_set, var_ranges_overlap};
 
 const SEEDS: HdrSeeds = HdrSeeds {
     entity: 1,
@@ -124,8 +125,47 @@ fn seed_set_overlap_is_half_open_and_needs_equal_other_seeds() {
     assert!(seed_sets_overlap(&at(0), 3, &at(2), 1));
     assert!(!seed_sets_overlap(&at(0), 3, &at(3), 1));
     assert!(!seed_sets_overlap(&at(3), 1, &at(0), 3));
+    assert!(!seed_sets_overlap(&at(10), 0, &at(5), 100));
+    assert!(!seed_sets_overlap(&at(5), 100, &at(10), 0));
     let other = HdrSeeds { seed4: 5, ..at(0) };
     assert!(!seed_sets_overlap(&at(0), 3, &other, 3));
+}
+
+#[test]
+fn var_ranges_overlap_matches_the_spec() {
+    // `anneal/var_ranges_overlap/`: for ranges whose ends do not wrap, the answer
+    // is "some value lies in both half-open ranges". Empty ranges share no value.
+    for a0 in 0..6u32 {
+        for al in 0..5u64 {
+            for b0 in 0..6u32 {
+                for bl in 0..5u64 {
+                    let shared = (0..12u64).any(|v| {
+                        (u64::from(a0)..u64::from(a0) + al).contains(&v)
+                            && (u64::from(b0)..u64::from(b0) + bl).contains(&v)
+                    });
+                    assert_eq!(
+                        var_ranges_overlap(a0, al, b0, bl),
+                        shared,
+                        "{a0}+{al} {b0}+{bl}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(!var_ranges_overlap(10, 0, 5, 100));
+    assert!(!var_ranges_overlap(5, 100, 10, 0));
+}
+
+#[test]
+fn bits_scalar_is_the_offsets_step_and_stays_below_two_pow_32() {
+    // Offsets for SEEDS = (entity 1, var_id 2, seed3 3, seed4 4).
+    let o1 = 2 * 1_800_451 + 2_000_371 + 3 * 1_796_777 + 4 * 2_299_603;
+    let o2 = 2 * 2_399_993 + 2_100_869 + 3 * 1_918_303 + 4 * 1_624_729;
+    for counter in [1, 2, 3, 10_000, u64::from(MAX_SEED)] {
+        let bits = Offsets::new(&SEEDS).bits(counter);
+        assert_eq!(bits_scalar(o1, o2, counter), bits);
+        assert!(bits < 1 << 32);
+    }
 }
 
 #[test]
