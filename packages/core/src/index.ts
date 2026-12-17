@@ -14,121 +14,25 @@
  */
 
 import { z } from "zod";
+import { MAX_SEED, WasmRounding } from "./contract.js";
+import type {
+  SipkitWasmKernel,
+  TrialStats,
+  WasmRoundingCode,
+  WasmTrialStatsHandle,
+} from "./contract.js";
 
 // ---------------------------------------------------------------------------
-// 1. WASM Kernel Contract (matches wasm-bindgen output of `crates/sipkit-wasm`)
+// 1. WASM Kernel Contract (defined in `contract.ts`, which imports nothing)
 // ---------------------------------------------------------------------------
 
-export const MAX_SEED = 99_999_999;
-
-export const WasmRounding = {
-  None: 0,
-  Nearest: 1,
-  Up: 2,
-  Down: 3,
-} as const;
-
-export type WasmRoundingCode = (typeof WasmRounding)[keyof typeof WasmRounding];
-
-export interface TrialStats {
-  readonly count: number;
-  readonly nanCount: number;
-  readonly mean: number;
-  readonly variance: number;
-  readonly stdDev: number;
-  readonly min: number;
-  readonly max: number;
-}
-
-export interface WasmTrialStatsHandle extends TrialStats {
-  merge(other: WasmTrialStatsHandle): WasmTrialStatsHandle;
-  free(): void;
-}
-
-export interface SipkitWasmKernel {
-  hdrBatch(
-    startCounter: number,
-    count: number,
-    entity: number,
-    varId: number,
-    seed3: number,
-    seed4: number
-  ): Float64Array;
-
-  metalogBatch(
-    uniforms: Float64Array,
-    aCoeffs: Float64Array,
-    lowerBound: number | undefined,
-    upperBound: number | undefined,
-    rounding: WasmRoundingCode
-  ): Float64Array;
-
-  fitMetalogFromQuantiles(
-    probabilities: Float64Array,
-    values: Float64Array,
-    terms: number,
-    lowerBound: number | undefined
-  ): Float64Array;
-
-  hdrMetalogBatch(
-    startCounter: number,
-    count: number,
-    entity: number,
-    varId: number,
-    seed3: number,
-    seed4: number,
-    aCoeffs: Float64Array,
-    lowerBound: number | undefined,
-    upperBound: number | undefined,
-    rounding: WasmRoundingCode
-  ): Float64Array;
-
-  hdrMetalogStats(
-    startCounter: number,
-    count: number,
-    entity: number,
-    varId: number,
-    seed3: number,
-    seed4: number,
-    aCoeffs: Float64Array,
-    lowerBound: number | undefined,
-    upperBound: number | undefined,
-    rounding: WasmRoundingCode
-  ): WasmTrialStatsHandle;
-
-  lookupBatch(
-    uniforms: Float64Array,
-    cutoffs: Float64Array,
-    values: Float64Array
-  ): Float64Array;
-
-  hdrLookupBatch(
-    startCounter: number,
-    count: number,
-    entity: number,
-    varId: number,
-    seed3: number,
-    seed4: number,
-    cutoffs: Float64Array,
-    values: Float64Array
-  ): Float64Array;
-
-  choleskyDecompose(dim: number, corrFlat: Float64Array): Float64Array;
-
-  gaussianCopulaBatch(
-    dim: number,
-    startCounter: number,
-    count: number,
-    seedsFlat: Uint32Array,
-    choleskyL: Float64Array
-  ): Float64Array;
-
-  summarizeTrials(trials: Float64Array): WasmTrialStatsHandle;
-
-  normalQuantile(p: number): number;
-
-  normalCdf(x: number): number;
-}
+export { MAX_SEED, WasmRounding } from "./contract.js";
+export type {
+  SipkitWasmKernel,
+  TrialStats,
+  WasmRoundingCode,
+  WasmTrialStatsHandle,
+} from "./contract.js";
 
 /**
  * Helper to copy a WASM stats handle into a plain JS object and immediately

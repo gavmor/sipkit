@@ -36,7 +36,7 @@ pnpm run build     # @gavmor/sipkit-core: kernel/ (WASM and its loader) and dist
 - **HDR.** The formula is the HDR 2.0 standard from the seed-standard workbook (five seeds: counter, entity, varId, seed3, seed4). Seeds are restricted to 8 decimal digits (`MAX_SEED = 99_999_999`); within that domain every intermediate stays below 2^53, so the kernel uses plain `u64` arithmetic and the WASM bridge passes seeds as `u32`, never `BigInt`.
 - **Metalog domain.** `quantile(y)` returns `NaN` outside the open interval (0, 1) instead of clamping. Bounded form is evaluated as `bL + (bU − bL) / (1 + e^−M)` to avoid `inf/inf` overflow.
 - **Lean.** A 2-term Metalog is strictly increasing on (0, 1) if and only if `a₂ > 0`; both directions are proved.
-- **Gaussian copula.** `GaussianCopula` couples Metalog marginals with a correlation matrix: Cholesky factor `L` of `R`, `z = Φ⁻¹(u)` from HDR uniforms (one `varId` per dimension), `w = Lz`, `v = Φ(w)`, then `xᵢ = Fᵢ⁻¹(vᵢ)`. Implemented once, in Rust (`crates/sipkit`, the canonical kernel), exposed via WASM batch endpoints (`crates/sipkit-wasm`: `hdrBatch`, `metalogBatch`, `hdrMetalogBatch`, `gaussianCopulaBatch`, `choleskyDecompose`, `lookupBatch`, `hdrMetalogStats`), and orchestrated from TypeScript by `SipModelRunner` (`packages/core`). `normalQuantile` is Wichura's AS 241 (PPND16; measured error ≤ 4.7e-16 scaled against mpmath references), delegated to the [`distrs`](https://crates.io/crates/distrs) crate; `normalCdf` is `½·erfc(−x/√2)` via [`libm`](https://crates.io/crates/libm) (relative error ≤ 4.4e-15 for |x| ≤ 10, 8.8e-14 at x = −37). Cholesky factors agree bit-for-bit; correlated uniforms and samples are compared within 1e-15 because `ln`/`exp` can round one ulp apart across engines. A non-PSD matrix throws instead of being silently clipped.
+- **Gaussian copula.** `GaussianCopula` couples Metalog marginals with a correlation matrix: Cholesky factor `L` of `R`, `z = Φ⁻¹(u)` from HDR uniforms (one `varId` per dimension), `w = Lz`, `v = Φ(w)`, then `xᵢ = Fᵢ⁻¹(vᵢ)`. Implemented once, in Rust (`crates/sipkit`, the canonical kernel), exposed via WASM batch endpoints (`crates/sipkit-wasm`: `hdrBatch`, `metalogBatch`, `hdrMetalogBatch`, `gaussianCopulaBatch`, `choleskyDecompose`, `lookupBatch`, `hdrMetalogStats`, `spearman`, `spearmanMatrix`, `convertToVirtual`), and orchestrated from TypeScript by `SipModelRunner` (`packages/core`). `normalQuantile` is Wichura's AS 241 (PPND16; measured error ≤ 4.7e-16 scaled against mpmath references), delegated to the [`distrs`](https://crates.io/crates/distrs) crate; `normalCdf` is `½·erfc(−x/√2)` via [`libm`](https://crates.io/crates/libm) (relative error ≤ 4.4e-15 for |x| ≤ 10, 8.8e-14 at x = −37). Cholesky factors agree bit-for-bit; correlated uniforms and samples are compared within 1e-15 because `ln`/`exp` can round one ulp apart across engines. A non-PSD matrix throws instead of being silently clipped.
 
 ## Not yet implemented
 
@@ -81,13 +81,22 @@ import { SipModelRunner } from '@gavmor/sipkit-core';
 const trials = await new SipModelRunner(kernel, model).evaluateSip('x', { count: 10_000 });
 ```
 
-The kernel's functions (`hdrBatch`, `metalogBatch`, `fitMetalogFromQuantiles`, `choleskyDecompose`, `gaussianCopulaBatch`, …) can also be called directly.
+The kernel's functions (`hdrBatch`, `metalogBatch`, `fitMetalogFromQuantiles`, `choleskyDecompose`, `gaussianCopulaBatch`, …) can also be called directly. Each throws an `Error`; for a failure in the kernel, its `message` is the kernel's own.
+
+- `fitMetalogFromQuantiles(probabilities, values, terms, lowerBound?, upperBound?)` returns the coefficients of the least-squares Metalog through the points. The bounds select the fit as they do in `metalogBatch`: neither is unbounded, one is semi-bounded, both is bounded. A value at or beyond a bound throws.
+- `spearman(a, b)` is the Spearman rank correlation of two aligned `Float64Array`s, with tied trials sharing the average of their ranks. It throws for unequal lengths, a constant input, an empty array or a non-finite trial.
+- `spearmanMatrix(dim, columnsFlat)` is the Spearman matrix of `dim` aligned arrays. Input is column-major (column `d` at `[d * count, (d + 1) * count)`, as `gaussianCopulaBatch` returns); output is row-major `dim * dim` (as `choleskyDecompose` takes), symmetric with a unit diagonal. It throws on the same conditions as `spearman`, and when the length is not a positive multiple of `dim`.
+- `convertToVirtual(sipmathJson, entity, varId, seed3, seed4, terms, lowerBound, upperBound, groupName)` converts the stored arrays (`SIP_Array` with inline values) of a SIPmath 3.1 library to one virtual group: a Metalog of `terms` terms fitted to each array, coupled by a Gaussian copula calibrated from their Spearman matrix, drawn from the given HDR seed set. Groups already in the library are carried over, and the version is bumped. **The conversion is lossy**, so it returns the comparison with the result: `sipmathJson` and `bundleJson` (the new version, without and with the `sipkit` block), `names`, `storedPercentiles` and `virtualPercentiles` (one row `[P10, P50, P90]` per name), `spearmanBefore` and `spearmanAfter` (row-major), `lossiness` (the kernel's statement of what is lost) and `notes` (what the import skipped or assumed). No threshold is built in; whether the difference is acceptable is the caller's decision. It throws when the text is not a SIPmath 3.1 library, when there are no stored arrays, when they differ in length or one is constant, when a trial is at or beyond a bound, and when the seed set or group name is already used. The result is a WASM object: call `free()` on it when done.
 
 ### Upgrading from 0.1
 
 0.1 was TypeScript only. 0.2 computes everything in the Rust kernel, and the 0.1 exports `Metalog`, `hdrFill`, `hdrUniform`, `HdrSeeds` and `MetalogBounds` are gone. Use `kernel.hdrBatch` for uniforms and `kernel.metalogBatch` or `kernel.hdrMetalogBatch` for quantiles.
 
 HDR uniforms are bit-identical to 0.1. Metalog quantiles agree to about 2e-15 relative but are not bit-identical: roughly 0.2% to 1.2% of trials differ in the last bits, so a file that stores trials at full precision hashes differently.
+
+### Upgrading from 0.2.0
+
+Since 0.2.1 the kernel throws `Error` objects, where 0.2.0 threw bare strings. The text is unchanged and is now in `e.message`; code that tested `typeof e === 'string'` or used the thrown value as the message must read `e.message` instead.
 
 ### Releasing
 

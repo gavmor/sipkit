@@ -17,12 +17,25 @@
 //!   `Float64Array.subarray(...)` slice ready for downstream `metalog_batch`.
 //! - Exact SIPmath / Excel rounding semantics (Canonical Lib 08):
 //!   `Up` rounds away from zero; `Down` rounds toward zero (`trunc`).
+//! - Whole-SIP endpoints follow the same rule as the batches: `spearman` /
+//!   `spearmanMatrix` drive the kernel's [`rank`](sipkit::rank) module, and
+//!   `convertToVirtual` drives [`Slurp::to_virtual`] on SIPmath JSON text
+//!   (the one endpoint that takes a document, not slices). Nothing is
+//!   recomputed here.
+//! - Every endpoint throws an `Error`; for a kernel error its `message` is
+//!   the kernel error's `Display` text. (0.2.0 threw the text as a bare
+//!   string.)
 
+use sipkit::convert::ConversionOptions;
 use sipkit::copula::{cholesky_flat, correlated_uniforms};
 use sipkit::fit::fit_from_quantiles;
 use sipkit::hdr::{HdrSeeds, MAX_SEED, hdr_fill, hdr_uniform};
 use sipkit::lookup::eval_discrete_lookup;
 use sipkit::metalog::{MAX_TERMS, Metalog, MetalogBounds};
+use sipkit::rank;
+use sipkit::sip::{CoherenceId, Sip};
+use sipkit::slurp::Slurp;
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 /// Rounding modes defined by the SIPmath 3.1 specification (Canonical Lib 08).
@@ -196,7 +209,7 @@ fn int_arg(name: &str, value: f64, max: u32) -> Result<u32, JsValue> {
     if value.fract() == 0.0 && (0.0..=f64::from(max)).contains(&value) {
         Ok(value as u32)
     } else {
-        Err(JsValue::from_str(&format!(
+        Err(js_err(format!(
             "{name} must be an integer in [0, {max}], got {value}"
         )))
     }
@@ -211,9 +224,10 @@ fn seeds(entity: f64, var_id: f64, seed3: f64, seed4: f64) -> Result<HdrSeeds, J
     })
 }
 
-/// Kernel errors surface as thrown `Error`s with the kernel's own message.
+/// Every failure is thrown as an `Error` whose `message` is `e`'s `Display`
+/// text: a kernel error's own message, or one written in this file.
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
-    JsValue::from_str(&e.to_string())
+    JsError::new(&e.to_string()).into()
 }
 
 fn validate_counter_range(start_counter: u32, count: u32) -> Result<(), JsValue> {
@@ -222,13 +236,22 @@ fn validate_counter_range(start_counter: u32, count: u32) -> Result<(), JsValue>
     }
     let last_counter = (start_counter as u64)
         .checked_add((count as u64) - 1)
-        .ok_or_else(|| JsValue::from_str("Trial counter overflow"))?;
+        .ok_or_else(|| js_err("Trial counter overflow"))?;
     if last_counter > u64::from(MAX_SEED) {
-        return Err(JsValue::from_str(&format!(
+        return Err(js_err(format!(
             "Last trial counter ({last_counter}) exceeds MAX_SEED ({MAX_SEED})"
         )));
     }
     Ok(())
+}
+
+fn metalog_bounds(lower_bound: Option<f64>, upper_bound: Option<f64>) -> MetalogBounds {
+    match (lower_bound, upper_bound) {
+        (Some(lower), Some(upper)) => MetalogBounds::Bounded { lower, upper },
+        (Some(lower), None) => MetalogBounds::Lower(lower),
+        (None, Some(upper)) => MetalogBounds::Upper(upper),
+        (None, None) => MetalogBounds::Unbounded,
+    }
 }
 
 fn build_metalog(
@@ -236,15 +259,21 @@ fn build_metalog(
     lower_bound: Option<f64>,
     upper_bound: Option<f64>,
 ) -> Result<Metalog, JsValue> {
-    let bounds = match (lower_bound, upper_bound) {
-        (Some(lower), Some(upper)) => MetalogBounds::Bounded { lower, upper },
-        (Some(lower), None) => MetalogBounds::Lower(lower),
-        (None, Some(upper)) => MetalogBounds::Upper(upper),
-        (None, None) => MetalogBounds::Unbounded,
-    };
     // Metalog::new is the authority on term count (2..=16), finite
     // coefficients, and finite bounds with lower < upper when bounded.
-    Metalog::new(a_coeffs.to_vec(), bounds).map_err(js_err)
+    Metalog::new(a_coeffs.to_vec(), metalog_bounds(lower_bound, upper_bound)).map_err(js_err)
+}
+
+/// Trials as a kernel `Sip`, which is where empty and non-finite input is
+/// rejected. Rank correlation reads only the trials, so the coherence id is
+/// a fixed placeholder: nothing here claims the SIPs were drawn together,
+/// and no system randomness is needed.
+fn rank_carrier(trials: Vec<f64>) -> Result<Sip, JsValue> {
+    Sip::new(trials, CoherenceId::from_bytes([0u8; 32])).map_err(js_err)
+}
+
+fn flatten_row_major(matrix: Vec<Vec<f64>>) -> Vec<f64> {
+    matrix.into_iter().flatten().collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -301,27 +330,27 @@ pub fn metalog_batch(
 /// Fits a Metalog to quantile points by linear least squares and returns
 /// its coefficients. `probabilities` / `values` are parallel slices of
 /// `(y, x)` quantile points; `terms` is the term count (2..=16).
-/// `lower_bound` selects the `Lower(b)` fit (log transform — pass
-/// `Some(0.0)` for non-negative quantities) or `None` for the unbounded
-/// fit. Returns only the coefficients: pair them with the same bound in
-/// `metalogBatch` / `hdrMetalogBatch`.
+/// `lower_bound` / `upper_bound` select the fit as in `metalogBatch`:
+/// neither for the unbounded fit, `lower_bound` alone for `Lower(b)` (log
+/// transform — pass `Some(0.0)` for non-negative quantities),
+/// `upper_bound` alone for `Upper(b)`, both for the bounded (logit) fit.
+/// `upper_bound` is a trailing optional argument, so it may be omitted.
+/// A value at or beyond a bound is an error. Returns only the
+/// coefficients: pair them with the same bounds in `metalogBatch` /
+/// `hdrMetalogBatch`.
 #[wasm_bindgen(js_name = "fitMetalogFromQuantiles")]
 pub fn fit_metalog_from_quantiles(
     probabilities: &[f64],
     values: &[f64],
     terms: f64,
     lower_bound: Option<f64>,
+    upper_bound: Option<f64>,
 ) -> Result<Vec<f64>, JsValue> {
     if probabilities.len() != values.len() {
-        return Err(JsValue::from_str(
-            "probabilities and values must have equal length",
-        ));
+        return Err(js_err("probabilities and values must have equal length"));
     }
     let terms = int_arg("terms", terms, MAX_TERMS as u32)? as usize;
-    let bounds = match lower_bound {
-        Some(b) => MetalogBounds::Lower(b),
-        None => MetalogBounds::Unbounded,
-    };
+    let bounds = metalog_bounds(lower_bound, upper_bound);
     let points: Vec<(f64, f64)> = probabilities
         .iter()
         .zip(values.iter())
@@ -399,7 +428,7 @@ pub fn hdr_metalog_stats(
 
 fn validate_lookup_table(cutoffs: &[f64], values: &[f64]) -> Result<Vec<(f64, f64)>, JsValue> {
     if cutoffs.is_empty() || cutoffs.len() != values.len() {
-        return Err(JsValue::from_str(
+        return Err(js_err(
             "Lookup table cutoffs and values must be non-empty and have equal length",
         ));
     }
@@ -407,7 +436,7 @@ fn validate_lookup_table(cutoffs: &[f64], values: &[f64]) -> Result<Vec<(f64, f6
     let mut table = Vec::with_capacity(cutoffs.len());
     for (&p, &val) in cutoffs.iter().zip(values.iter()) {
         if p.is_nan() || p < prev || p > 1.0 + 1e-12 {
-            return Err(JsValue::from_str(
+            return Err(js_err(
                 "Lookup table cumulative probabilities must be monotonically non-decreasing in [0, 1]",
             ));
         }
@@ -471,12 +500,10 @@ pub fn hdr_lookup_batch(
 pub fn cholesky_decompose(dim: f64, corr_flat: &[f64]) -> Result<Vec<f64>, JsValue> {
     let dim = int_arg("dim", dim, 10_000)? as usize;
     if dim == 0 {
-        return Err(JsValue::from_str(
-            "Correlation matrix dimension must be > 0",
-        ));
+        return Err(js_err("Correlation matrix dimension must be > 0"));
     }
     if corr_flat.len() != dim * dim {
-        return Err(JsValue::from_str(&format!(
+        return Err(js_err(format!(
             "Expected {} elements for {}x{} matrix, got {}",
             dim * dim,
             dim,
@@ -491,7 +518,7 @@ pub fn cholesky_decompose(dim: f64, corr_flat: &[f64]) -> Result<Vec<f64>, JsVal
             let a = corr_flat[i * dim + j];
             let b = corr_flat[j * dim + i];
             if a.is_nan() || b.is_nan() || (a - b).abs() > 1e-12 {
-                return Err(JsValue::from_str(&format!(
+                return Err(js_err(format!(
                     "Correlation matrix is not symmetric at ({i}, {j}): {a} != {b}"
                 )));
             }
@@ -526,18 +553,18 @@ pub fn gaussian_copula_batch(
     let start_counter = int_arg("startCounter", start_counter, MAX_SEED)?;
     let count = int_arg("count", count, MAX_SEED + 1)?;
     if dim == 0 {
-        return Err(JsValue::from_str("Copula dimension must be > 0"));
+        return Err(js_err("Copula dimension must be > 0"));
     }
     validate_counter_range(start_counter, count)?;
     if seeds_flat.len() != dim * 4 {
-        return Err(JsValue::from_str(&format!(
+        return Err(js_err(format!(
             "Expected {} packed seed values (dim * 4), got {}",
             dim * 4,
             seeds_flat.len()
         )));
     }
     if cholesky_l.len() != dim * dim {
-        return Err(JsValue::from_str(&format!(
+        return Err(js_err(format!(
             "Expected {} Cholesky elements (dim * dim), got {}",
             dim * dim,
             cholesky_l.len()
@@ -554,7 +581,7 @@ pub fn gaussian_copula_batch(
             .zip(&seeds_flat[base..base + 4])
         {
             if value > MAX_SEED {
-                return Err(JsValue::from_str(&format!(
+                return Err(js_err(format!(
                     "HDR seed '{label}' ({value}) exceeds MAX_SEED ({MAX_SEED})"
                 )));
             }
@@ -615,4 +642,158 @@ pub fn summarize_trials(trials: &[f64]) -> WasmTrialStats {
         stats.push(x);
     }
     stats
+}
+
+// ---------------------------------------------------------------------------
+// 7. Spearman Rank Correlation Exports (kernel `rank` module)
+// ---------------------------------------------------------------------------
+
+/// Spearman rank correlation of two aligned trial arrays: Pearson
+/// correlation of their average ranks (ties share the average of the ranks
+/// they span). Throws an `Error` for unequal lengths, a constant input, an
+/// empty array or a non-finite trial; never returns `NaN`.
+///
+/// A diagnostic, not proof that the arrays came from one run: see the
+/// kernel's `rank` module.
+#[wasm_bindgen]
+pub fn spearman(a: Vec<f64>, b: Vec<f64>) -> Result<f64, JsValue> {
+    rank::spearman(&rank_carrier(a)?, &rank_carrier(b)?).map_err(js_err)
+}
+
+/// Spearman correlation matrix of `dim` aligned trial arrays.
+///
+/// `columns_flat` is **column-major**, the layout `gaussianCopulaBatch`
+/// returns: `dim` columns of equal length, column `d` at
+/// `[d * count .. (d + 1) * count]`. Returns the symmetric, unit-diagonal
+/// matrix **row-major** (`dim * dim`), the layout `choleskyDecompose` takes.
+///
+/// Throws an `Error` when the length is not a positive multiple of `dim`,
+/// and on the conditions `spearman` throws on (a constant column errors
+/// even though it would only meet itself on the diagonal).
+#[wasm_bindgen(js_name = "spearmanMatrix")]
+pub fn spearman_matrix(dim: f64, columns_flat: &[f64]) -> Result<Vec<f64>, JsValue> {
+    let dim = int_arg("dim", dim, 10_000)? as usize;
+    if dim == 0 {
+        return Err(js_err("Spearman matrix dimension must be > 0"));
+    }
+    if columns_flat.is_empty() || !columns_flat.len().is_multiple_of(dim) {
+        return Err(js_err(format!(
+            "Expected a positive multiple of {dim} elements ({dim} columns of equal length), got {}",
+            columns_flat.len()
+        )));
+    }
+    let count = columns_flat.len() / dim;
+    let sips = columns_flat
+        .chunks_exact(count)
+        .map(|column| rank_carrier(column.to_vec()))
+        .collect::<Result<Vec<Sip>, JsValue>>()?;
+    let refs: Vec<&Sip> = sips.iter().collect();
+    rank::spearman_matrix(&refs)
+        .map(flatten_row_major)
+        .map_err(js_err)
+}
+
+// ---------------------------------------------------------------------------
+// 8. Stored-array -> Virtual Conversion Export (kernel `convert` module)
+// ---------------------------------------------------------------------------
+
+/// Result of `convertToVirtual`: the new virtual version in both JSON
+/// shapes, and the before/after comparison that judges the conversion.
+/// All fields are read-only; each read copies the value out of WASM memory.
+/// Call `free()` when done.
+#[wasm_bindgen(getter_with_clone)]
+pub struct WasmConversion {
+    /// The new version as pure SIPmath 3.1 JSON (no `sipkit` block).
+    #[wasm_bindgen(readonly, js_name = "sipmathJson")]
+    pub sipmath_json: String,
+    /// The new version as a sipkit bundle (SIPmath 3.1 JSON plus the
+    /// `sipkit` block: provenance, trial window, group plan).
+    #[wasm_bindgen(readonly, js_name = "bundleJson")]
+    pub bundle_json: String,
+    /// Import notes for the source document: what the lenient SIPmath
+    /// import skipped or assumed.
+    #[wasm_bindgen(readonly)]
+    pub notes: Vec<String>,
+    /// The kernel's statement of how the conversion loses information.
+    #[wasm_bindgen(readonly)]
+    pub lossiness: String,
+    /// Names of the converted SIPs; the order of every row below.
+    #[wasm_bindgen(readonly)]
+    pub names: Vec<String>,
+    /// Row-major, one row `[P10, P50, P90]` per name: the stored trials.
+    #[wasm_bindgen(readonly, js_name = "storedPercentiles")]
+    pub stored_percentiles: Vec<f64>,
+    /// Row-major, one row `[P10, P50, P90]` per name: the fitted virtual
+    /// SIPs drawn over the same trial window.
+    #[wasm_bindgen(readonly, js_name = "virtualPercentiles")]
+    pub virtual_percentiles: Vec<f64>,
+    /// Row-major `n * n` Spearman matrix of the stored trials.
+    #[wasm_bindgen(readonly, js_name = "spearmanBefore")]
+    pub spearman_before: Vec<f64>,
+    /// Row-major `n * n` Spearman matrix of the virtual draw.
+    #[wasm_bindgen(readonly, js_name = "spearmanAfter")]
+    pub spearman_after: Vec<f64>,
+}
+
+/// Converts the stored-array SIPs (`SIP_Array`, inline `"type": "array"`) of
+/// a SIPmath 3.1 library to one virtual group — Metalog marginals of `terms`
+/// terms fitted to each array, coupled by a Gaussian copula calibrated from
+/// their Spearman matrix — as a new version of the library.
+///
+/// The seeds are the new group's HDR seed set (dimension `i` draws from
+/// `varId + i`); the bounds apply to every fitted marginal, as in
+/// `metalogBatch`. Groups already in the library are carried over.
+///
+/// **Lossy**: the result carries the comparison (percentiles and Spearman
+/// before and after) and the kernel's lossiness statement; judging it is
+/// the caller's decision.
+///
+/// Throws an `Error` with the kernel's message when the text is not a SIPmath
+/// 3.1 library, when it holds no stored SIPs, when stored SIPs differ in length
+/// or one is constant, when a trial is at or beyond a bound, and when the
+/// seed set or group name collides with an existing group.
+#[wasm_bindgen(js_name = "convertToVirtual")]
+#[allow(clippy::too_many_arguments)]
+pub fn convert_to_virtual(
+    sipmath_json: &str,
+    entity: f64,
+    var_id: f64,
+    seed3: f64,
+    seed4: f64,
+    terms: f64,
+    lower_bound: Option<f64>,
+    upper_bound: Option<f64>,
+    group_name: String,
+) -> Result<WasmConversion, JsValue> {
+    let options = ConversionOptions {
+        seeds: seeds(entity, var_id, seed3, seed4)?,
+        terms: int_arg("terms", terms, MAX_TERMS as u32)? as usize,
+        bounds: metalog_bounds(lower_bound, upper_bound),
+        group_name,
+    };
+    let (source, notes) =
+        Slurp::from_sipmath_json(sipmath_json, &HashMap::new()).map_err(js_err)?;
+    let conversion = source.to_virtual(options).map_err(js_err)?;
+    let report = conversion.report;
+
+    let mut names = Vec::with_capacity(report.per_sip.len());
+    let mut stored_percentiles = Vec::with_capacity(report.per_sip.len() * 3);
+    let mut virtual_percentiles = Vec::with_capacity(report.per_sip.len() * 3);
+    for row in report.per_sip {
+        names.push(row.name);
+        stored_percentiles.extend([row.stored_p10, row.stored_p50, row.stored_p90]);
+        virtual_percentiles.extend([row.virtual_p10, row.virtual_p50, row.virtual_p90]);
+    }
+
+    Ok(WasmConversion {
+        sipmath_json: conversion.slurp.to_sipmath_json().map_err(js_err)?,
+        bundle_json: conversion.slurp.to_json().map_err(js_err)?,
+        notes,
+        lossiness: report.lossiness.to_string(),
+        names,
+        stored_percentiles,
+        virtual_percentiles,
+        spearman_before: flatten_row_major(report.spearman_before),
+        spearman_after: flatten_row_major(report.spearman_after),
+    })
 }
