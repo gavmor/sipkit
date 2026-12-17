@@ -1,7 +1,9 @@
 # sipkit kernel audit: integer / float / IO classification
 
-Scope: every `fn` in `crates/sipkit/src/*.rs` at `main` @ `13b5159` (merge of PR #28). No code was changed; this file is the only addition.
+Scope of the classification baseline: every `fn` in `crates/sipkit/src/*.rs` at `main` @ `13b5159` (merge of PR #28). No code was changed; this file is the only addition.
 Task: t_fc940ab1 (parent t_a3930ea7, consumer t_f9973033). The numeric model is untouched: every `f64` stays `f64`.
+
+This revision refreshes the conclusions against `main` @ `416ff32`. The baseline counts, findings and function table describe `13b5159`; "Outcome at current main" records what landed since. Where they disagree, the outcome wins.
 
 ## How to read this
 
@@ -15,37 +17,51 @@ Task: t_fc940ab1 (parent t_a3930ea7, consumer t_f9973033). The numeric model is 
 
 Extractability is judged against the stated target of t_f9973033: `sipkit-core` has **no normal dependencies** and `grep -rnE 'f32|f64' crates/sipkit-core` must print nothing (doc comments count). `std` (`Vec`, `String`, `core::fmt`) is allowed; nothing says it must be `no_std`.
 
-The Anneal column is a **prediction** from `docs/alpha.md` (google/anneal `main`, fetched 2026-12-08), not a run. Per that doc: Profile v1 = integer/bool/char scalars only (refuses references, slices, structs, arrays, enums with payloads, float casts); Profile v2 (experimental) adds borrowed slices, structs, payload enums, `Result`/`Option`, owned `Vec<T>` handles and `to_le_bytes`/`checked_*`/`wrapping_*` contracts. `Vec::push`/`extend_from_slice`, `format!` and `HashSet` are not in the listed contracts or are refused, so such functions are marked unverified/ineligible.
+The Anneal column is a **prediction** from `docs/alpha.md` (google/anneal `main`, fetched 2026-12-08), not a run; the follow-up result is in "Outcome at current main". Per that doc: Profile v1 = integer/bool/char scalars only (refuses references, slices, structs, arrays, enums with payloads, float casts); Profile v2 (experimental) adds borrowed slices, structs, payload enums, `Result`/`Option`, owned `Vec<T>` handles and `to_le_bytes`/`checked_*`/`wrapping_*` contracts. `Vec::push`/`extend_from_slice`, `format!` and `HashSet` are not in the listed contracts or are refused, so such functions are marked unverified/ineligible.
 
-## Findings
+## Outcome at current main (`416ff32`)
 
-1. **164 functions** in src (plus 68 test-module functions, listed in the appendix). Classes: C = 46, B = 38, B-t = 31, A = 26, C+B-t = 8, A+B-t = 7, A+B = 4, C+B = 2, A+C = 1, B+C = 1.
+- **Integer core extracted (#31).** `crates/sipkit-core` now contains `hdr`, `seeds` and `bytes`, with no `[dependencies]` and no `f32`/`f64` token. `sipkit::hdr` re-exports `HdrSeeds`, `MAX_SEED` and `HdrError` and keeps `hdr_uniform`/`hdr_fill` as thin float wrappers; `copula.rs`, `sip.rs` and `slurp.rs` import the core helpers.
+- **Content hashing removed (#27).** `content_hash.rs`, `ContentHash`, `hash_trials`, `Sip::content_hash`, `Slurp::content_hash`, the `push_*` helpers, `canonical_trial_bytes` and `digest` are gone, and the two old `DOMAIN` constants were removed or replaced by the core `COHERENCE_DOMAIN`. No production caller remained; Jug fingerprints exact stored bytes with Web Crypto. The baseline rows in `content_hash.rs` and the content-hash methods are historical.
+- **Coherence display fixed (#37).** `CoherenceId::to_hex` is now plain lowercase hex of `self.0` (`hex_encode(&self.0)`): no double SHA-256 and no `sha256_hex`. The type still lives in `sipkit`; `sha2` is no longer a reason it cannot move, though moving it would also move `Debug`/`Display` with it (orphan rule). It is not in `sipkit-core` at this commit.
+- **Seeds and Anneal helpers (#32).** `sipkit_core::seeds` has `shared_seed_set`, `seed_sets_overlap` and `var_ranges_overlap`; `hdr` has `bits_scalar`. Empty half-open ranges return `false`. Anneal specs live under `crates/sipkit-core/anneal/`: `var_ranges_overlap` has a machine-checked proof (`[SCOPED] VERIFIED` in `cargo anneal verify`), while `bits_scalar` has a spec only.
+- **New code after the baseline.** `crates/sipkit/src/convert.rs` (stored-array to virtual-SLURP conversion) and `lib.rs::sort_finite` were added after the audit. They are numeric/float work and stay in `sipkit`; they are not rows in the baseline table below.
+
+## Findings (baseline `13b5159`)
+
+1. **164 functions** in src (plus 68 test-module functions, listed in the appendix) at this baseline. Classes: C = 46, B = 38, B-t = 31, A = 26, C+B-t = 8, A+B-t = 7, A+B = 4, C+B = 2, A+C = 1, B+C = 1.
 2. **The extractable core is small.** 15 functions are extractable as written; 11 more have an integer-only part reachable through a seam (below). Everything else is f64 maths (`copula`, `fit`, `metalog`, `normal`, `rank`, `lookup`, `Sip` arithmetic) or serde/JSON (`slurp.rs` import/export; `slurp.rs` alone is 2093 of 4867 lines, 43%).
 3. **The HDR PRNG is the one big win, and it is a one-line seam.** `Offsets::uniform` is pure `u64` arithmetic up to `bits`, then a single float line `(bits as f64 + 0.5) / TWO_32`. `lean/SipkitProofs/Hdr.lean` already specifies the integer half as `hdrUniformNat` (:80) and the float half as `hdrUniformRat` (:87), so the cut matches the existing spec. `hdr.rs` mentions `f64` on exactly 5 lines (evidence below).
 4. **There is no integer 'lookup/indexing' to extract.** `lookup.rs` is an `f64` step function over `(f64, f64)` pairs. The `PM_Index` / `Index` rng in `slurp.rs` is a JSON string, not an indexing routine. The brief's 'lookup/indexing' category is empty in this crate.
-5. **'Hashing glue' extracts only as byte canonicalisation.** SHA-256 itself is `sha2` (a normal dependency, and hand-rolling it is ruled out by #15), so every `digest(...)` call stays in sipkit. What moves is `push_u32/u64/str`, `canonical_stored_bytes`, a new `canonical_virtual_prefix`, `hex_encode`, and `ContentHash` (its methods are all integer-only).
-6. **`CoherenceId` cannot move** even though its data is `[u8; 32]`: `to_hex` is SHA-256 of the id then hex (a one-way display hash, see slurp.rs:2071), so it needs `sha2`, and `Debug`/`Display` call it. Inherent impls and trait impls must live with the type (orphan rule), so the whole type stays. `ContentHash` has no such coupling and does move. Changing `to_hex` would be a behaviour change and is not proposed.
-7. **Re-export keeps the API.** `HdrError` moving to core leaves `From<HdrError> for CopulaError/SipError/SlurpError` valid in sipkit (the target types are local). `sipkit-wasm` imports `sipkit::hdr::{HdrSeeds, MAX_SEED, hdr_fill, hdr_uniform}`; a `pub use` in `sipkit::hdr` keeps that working.
-8. **Seed-step triplication (observation, no action proposed).** `var_id + i` is derived in `copula.rs::sample_uniforms` (checked, returns `HdrError`), and unchecked in `slurp.rs::draw_group_marginals`, `derive_group_marginal_id`, and `build_rng_nodes`. A shared core `dim_seeds` would be the checked one; applying it to the unchecked sites changes overflow semantics in unreachable-by-validation cases, so t_f9973033 should keep the sites as-is unless it can show them equivalent.
+5. **'Hashing glue' extracted only as byte canonicalisation — and the content-hash API was later removed entirely.** SHA-256 itself is `sha2` (a normal dependency, and hand-rolling it is ruled out by #15), so every `digest(...)` call stayed in sipkit. The baseline proposed moving `push_u32/u64/str`, `canonical_stored_bytes`, a new `canonical_virtual_prefix`, `hex_encode` and `ContentHash`. Before extraction landed, #27 removed the content-hash API because no production caller remained; #31 therefore moved only the coherence-id byte helpers (`COHERENCE_DOMAIN`, `canonical_stored_bytes`, `canonical_virtual_prefix`, `hex_encode`, `hex_decode_32`). `sha2` stays in sipkit for `CoherenceId::for_virtual` and `fresh_stored`.
+6. **`CoherenceId` was originally blocked by `to_hex` hashing the id twice; #37 removed that blocker.** At the baseline, `to_hex` was SHA-256 of the id then hex (a one-way display hash) and needed `sha2`, while `Debug`/`Display` call it; inherent and trait impls must live with the type (orphan rule). #37 changed `to_hex` to plain lowercase hex of `self.0`, so there is no double hash and no `sha256_hex`. The type still lives in sipkit at `416ff32`; moving it would also move `Debug`/`Display`, but no such move is in this audit.
+7. **Re-export kept the API (#31).** `HdrError` moving to core left `From<HdrError> for CopulaError/SipError/SlurpError` valid in sipkit (the target types are local). `sipkit-wasm` imports `sipkit::hdr::{HdrSeeds, MAX_SEED, hdr_fill, hdr_uniform}`; the `pub use` in `sipkit::hdr` keeps that working.
+8. **Seed-step triplication (observation, no action proposed).** `var_id + i` is derived in `copula.rs::sample_uniforms` (checked, returns `HdrError`), and unchecked in `slurp.rs::draw_group_marginals`, `derive_group_marginal_id`, and `build_rng_nodes`. The checked `dim_seeds` is the function extracted to core; the unchecked sites remain in sipkit as-is because changing them would change overflow semantics in unreachable-by-validation cases.
 
-### Proposed `sipkit-core` contents (all behaviour-preserving)
+### `sipkit-core` contents as implemented (#31, #32)
 
-| Module | Moves as-is | New fn cut at the seam (float stays in sipkit) |
-| --- | --- | --- |
-| `hdr` | `MAX_SEED`, `K`, `HdrSeeds`, `HdrError` (+`Display`, `Error`), `check`, `check_seeds`, `Offsets` + `Offsets::new` | `Offsets::bits(self, u64) -> u64`; `hdr_bits(u32, &HdrSeeds) -> Result<u64, HdrError>`; `check_window(&HdrSeeds, u32, usize) -> Result<(), HdrError>`; `dim_seeds(&HdrSeeds, usize) -> Result<HdrSeeds, HdrError>`; optional `var_id_span_in_range` |
-| `bytes` | `push_u32`, `push_u64`, `push_str`, `hex_encode`, `ContentHash` + 5 methods/impls, `DOMAIN` x2, `canonical_stored_bytes` | `canonical_virtual_prefix(&HdrSeeds, u32) -> Vec<u8>` (from `canonical_virtual_bytes`); `hex_decode_32(&str) -> Option<[u8; 32]>` (from `parse_coherence_hex`) |
-| `seeds` | `shared_seed_set`, `SeedSetMismatch` | `seed_sets_overlap(&HdrSeeds, usize, &HdrSeeds, usize) -> bool` (from `check_no_duplicate_seed_sets`); `trial_window_end(u32, usize) -> u64` (optional) |
+| Module | Contents at `416ff32` |
+| --- | --- |
+| `hdr` | `MAX_SEED`, `K`, `HdrSeeds`, `HdrError` (+`Display`, `Error`), `check`, `check_seeds`, `Offsets` + `Offsets::new`/`Offsets::bits`, `bits_scalar`, `hdr_bits`, `check_window`, `dim_seeds` |
+| `bytes` | `COHERENCE_DOMAIN`, `hex_encode`, `hex_decode_32`, `canonical_stored_bytes`, `canonical_virtual_prefix` |
+| `seeds` | `shared_seed_set`, `SeedSetMismatch`, `seed_sets_overlap`, `var_ranges_overlap` |
 
-Stays in sipkit: `TWO_32`, `hdr_uniform`/`hdr_fill` (thin float wrappers over the core), `push_f64/metalog/correlation`, `canonical_trial_bytes`, `digest`, `hash_trials`, `CoherenceId` (+ `for_virtual`, `fresh_stored`, `to_hex`), every error enum except `HdrError`, and all of `metalog/normal/copula/fit/rank/lookup/sip/slurp` logic.
+Stays in sipkit: `TWO_32`, `hdr_uniform`/`hdr_fill` (thin float wrappers over the core), `CoherenceId` (+ `for_virtual`, `fresh_stored`, `to_hex`), every error enum except `HdrError`, `lib.rs::sort_finite`, `convert.rs`, and all of `metalog/normal/copula/fit/rank/lookup/sip/slurp` logic (including JSON/serde and `sha2`/`getrandom` calls).
 
-### Predicted Anneal alpha eligibility of the core
+The baseline proposal also listed the content-hash module (`push_u32/u64/str`, `push_metalog/correlation`, `canonical_trial_bytes`, `digest`, `hash_trials`, `ContentHash`) and two `DOMAIN` constants. #27 removed the content-hash API before #31 landed; those items do not exist at `416ff32`. The core byte module keeps only the coherence-id plumbing listed above.
 
-- **v1 (scalar-only) candidates, after the seam:** `Offsets::bits` re-shaped as `(counter, o1, o2: u64) -> u64`, and the two offset formulas as `(v, e, s3, s4: u64) -> u64`. All are `u64` `+ * %` with constant divisors (the `K % (x*4658 + 7450581)` divisor is provably nonzero), so Anneal would need the same domain facts Lean has: `hdr_intermediates_lt_two_pow_53` (Hdr.lean:124) for the overflow obligations. These are the natural pilot for t_a3930ea7 step 4.
+### Anneal eligibility at baseline and follow-up
+
+At `416ff32`, `crates/sipkit-core/anneal/` holds a machine-checked proof for `var_ranges_overlap` and a spec-only entry for `bits_scalar`. The bullets below remain the audit's baseline prediction that led to those pilots.
+
+- **v1 (scalar-only) candidates, after the seam:** `Offsets::bits` re-shaped as `(counter, o1, o2: u64) -> u64`, and the two offset formulas as `(v, e, s3, s4: u64) -> u64`. All are `u64` `+ * %` with constant divisors (the `K % (x*4658 + 7450581)` divisor is provably nonzero), so Anneal would need the same domain facts Lean has: `hdr_intermediates_lt_two_pow_53` (Hdr.lean:124) for the overflow obligations. These were the natural pilot for t_a3930ea7 step 4.
 - **v2 candidates:** anything taking `&HdrSeeds`, returning `Result<_, HdrError>` (payload enum with `&'static str`), or `&[HdrSeeds]` (`check`, `check_seeds`, `Offsets::new`, `shared_seed_set`).
 - **Not eligible as written:** `hex_encode` and the `fmt` impls (`format_args!`), `HashSet`-based `check_unique_names`, all `Vec<u8>` builders (`Vec` growth ops are not in the alpha.md contract list; treat as unverified), and anything calling `sha2`.
 - Unverified: whether `From<u32> for u64` (`u64::from(x)`) is a supported call. `as u64` (IntToInt) is. The Rust uses `u64::from` in `hdr.rs`.
 
 ## Function table
+
+The table is the baseline inventory at `13b5159`, kept as the audit record. Rows in `content_hash.rs`, `Sip::content_hash`, `Slurp::content_hash`, `sha256_hex`, `CoherenceId::to_hex`, and the old `push_*`/`ContentHash` items no longer describe current main; see "Outcome at current main". Line numbers refer to `13b5159`.
 
 Source order within each file. `Vis` is the declared visibility. Signatures are copied from the source by script, not retyped.
 
@@ -263,9 +279,9 @@ Source order within each file. `Vis` is the declared visibility. Signatures are 
 | `coherence_hex` | 2074 | private | `fn coherence_hex(id: CoherenceId) -> String` | A | `hex_encode`, `CoherenceId::as_bytes` | N: takes `CoherenceId` (stays); wrapper only | no: external crate | `hex_encode` itself moves. |
 | `parse_coherence_hex` | 2078 | private | `fn parse_coherence_hex(hex: &str, sip: &str) -> Result<CoherenceId, SlurpError>` | **A+C** | `CoherenceId::from_bytes`, `to_digit` | Hex decode Y via seam; wrapper N | no: external crate | SEAM: lines 2080-2090 (64-char/hex-digit check, nibble decode into `[u8;32]`) are integer-only: extract `hex_decode_32(&str) -> Option<[u8; 32]>`. The `malformed(..)` error and `CoherenceId::from_bytes` stay in sipkit. |
 
-`lib.rs` contains only the ten `pub mod` declarations (0 functions).
+At the baseline, `lib.rs` contains only the ten `pub mod` declarations (0 functions). At `416ff32`, `lib.rs` also has `sort_finite` and exports `convert`.
 
-## Mixed int/float functions and their seams
+## Mixed int/float functions and their seams (baseline)
 
 Every function whose class starts with `A+` (an integer part plus an `f64`/serde part). The same text is in the Seam column above; repeated here so the list is checkable on its own. Mixed rows with no integer seam worth taking (`C+B`, `B+C`, `C+B-t`) are not listed.
 
@@ -322,7 +338,7 @@ Derived impls (`Debug`, `Clone`, `PartialEq`, `Serialize`, ...) have no source `
 
 ## Appendix: functions inside `#[cfg(test)] mod tests`
 
-68 functions in five files. All are test code or test helpers that exercise the f64 API (`Sip`, `Metalog`, `GaussianCopula`, `fit`); none are extractable and none need to move: the integer-only units are exercised indirectly through the public API by `tests/hdr.rs` (incl. the Lean-generated fixture), `tests/slurp.rs`, and these in-src hash tests, all of which go through the sipkit re-exports after the split. Class `T` = test-only. `f64?` = the body mentions f64/float literals/float ops.
+At the baseline, 68 functions in five files. All are test code or test helpers that exercise the f64 API (`Sip`, `Metalog`, `GaussianCopula`, `fit`); none are extractable and none need to move: the integer-only units are exercised indirectly through the public API by `tests/hdr.rs` (incl. the Lean-generated fixture), `tests/slurp.rs`, and these in-src hash tests, all of which go through the sipkit re-exports after the split. Class `T` = test-only. `f64?` = the body mentions f64/float literals/float ops. The `content_hash.rs` rows are baseline-only: that file was removed by #27.
 
 | File | Function | Line | `#[test]` | f64? | Exercises |
 | --- | --- | ---: | --- | --- | --- |
@@ -397,7 +413,9 @@ Derived impls (`Debug`, `Clone`, `PartialEq`, `Serialize`, ...) have no source `
 
 ## Evidence
 
-Commands run in a fresh clone of `gavmor/sipkit` at the commit above, with their literal stdout. The per-function inventory was built by a throwaway script (regex over `fn` items, with impl context and `#[cfg(test)]` tracking); its count (232) equals the independent `grep` count below (232 = 164 non-test + 68 test), and the table-generation step aborts if any non-test fn has no classification row or any row matches other than exactly one fn. Classification itself is by hand from reading every function body.
+### Baseline checks
+
+Commands run in a fresh clone of `gavmor/sipkit` at the baseline commit, with their literal stdout. The per-function inventory was built by a throwaway script (regex over `fn` items, with impl context and `#[cfg(test)]` tracking); its count (232) equals the independent `grep` count below (232 = 164 non-test + 68 test), and the table-generation step aborts if any non-test fn has no classification row or any row matches other than exactly one fn. Classification itself is by hand from reading every function body.
 
 ```text
 $ git rev-parse HEAD && git log -1 --format="%h %s"
@@ -542,6 +560,38 @@ def hdrT2 (x2 : ℕ) : ℕ := ((hdrK % (x2 * 7580 + 7560584)) * 17669) % 7440893
 def hdrBits (t1 t2 : ℕ) : ℕ := ((t1 * 7440893 + t2) * 1343) % 4294967296
 def hdrUniformNat (counter varId entity seed3 seed4 : ℕ) : ℕ :=
 def hdrUniformRat (counter varId entity seed3 seed4 : ℕ) : ℚ :=
+```
+
+### Follow-up checks at `416ff32`
+
+```text
+$ git log -1 --oneline 416ff32
+416ff32 Merge pull request #32 from gavmor/proof/sipkit-core-anneal-pilot
+
+$ find crates/sipkit-core/src -maxdepth 1 -name '*.rs' -printf '%f\n' | sort
+bytes.rs
+hdr.rs
+lib.rs
+seeds.rs
+
+$ grep -rnE 'f32|f64' crates/sipkit-core/src || echo 'no f32/f64 tokens'
+no f32/f64 tokens
+
+$ grep -rnE 'content_hash|ContentHash|hash_trials|sha256_hex' crates/sipkit/src crates/sipkit-core/src || echo 'content-hash API removed'
+content-hash API removed
+
+$ grep -n 'fn to_hex' -A2 crates/sipkit/src/sip.rs
+167:    pub fn to_hex(&self) -> String {
+168-        hex_encode(&self.0)
+169-    }
+
+$ ls crates/sipkit-core/anneal
+README.md
+bits_scalar
+var_ranges_overlap
+
+$ grep -n '^\[dependencies\]' crates/sipkit-core/Cargo.toml || echo 'no [dependencies] in sipkit-core'
+no [dependencies] in sipkit-core
 ```
 
 Upstream constraints read for the Anneal column: `docs/alpha.md` (`Stage 0 / MIR Profile v1: supported vs. refused`, `Experimental MIR Profile v2`), google/anneal `main`, fetched 2026-12-08.
