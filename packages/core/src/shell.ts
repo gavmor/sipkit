@@ -155,7 +155,7 @@ export const MetalogSipSchema = z.object({
     lowerBound: z.number().optional(),
     upperBound: z.number().optional(),
   }),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const GeneralizedMetalogSipSchema = z.object({
@@ -176,7 +176,7 @@ export const GeneralizedMetalogSipSchema = z.object({
     lowerBound: z.number().optional(),
     upperBound: z.number().optional(),
   }),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const LookupTableSipSchema = z.object({
@@ -187,7 +187,7 @@ export const LookupTableSipSchema = z.object({
   arguments: z.object({
     value: z.array(z.tuple([z.number(), z.number()])).min(1),
   }),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const SipArraySipSchema = z.object({
@@ -200,7 +200,7 @@ export const SipArraySipSchema = z.object({
     url: z.string().url().optional(),
     value: z.union([z.array(z.number()), z.string().min(1)]),
   }),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Environment-specific functions like PsiNormal / RiskNormal (Canonical Lib 09). */
@@ -209,8 +209,8 @@ export const EnvironmentSpecificSipSchema = z.object({
   environment: z.string().min(1),
   ref: SipRefSchema,
   function: z.string().min(1),
-  arguments: z.record(z.unknown()),
-  metadata: z.record(z.unknown()).optional(),
+  arguments: z.record(z.string(), z.unknown()),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const SipNodeSchema = z.union([
@@ -231,7 +231,7 @@ export const SipMathModelSchema = z.object({
   version: z.union([z.string(), z.number()]).optional(),
   provenance: z.string().optional(),
   PM_Trials: z.number().int().positive().optional(),
-  comments: z.array(z.record(z.unknown())).optional(),
+  comments: z.array(z.record(z.string(), z.unknown())).optional(),
   globalVariables: z
     .array(
       z.object({
