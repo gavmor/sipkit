@@ -107,6 +107,10 @@ import { initSync as initConvert, convertToVirtual } from '@gavmor/sipkit-core/c
 initConvert({ module: readFileSync(new URL(import.meta.resolve('@gavmor/sipkit-core/convert.wasm'))) });
 ```
 
+### Upgrading from 0.3.x
+
+0.4.0 moves the `zod` dependency from ^3 to ^4. The sipkit-core API is unchanged, but consumers still on zod 3 will now carry two zod majors; upgrade zod to ^4 alongside. Everything else in 0.4.0 is the 2026-12-29 dependency bump (Rust 1.101, wasm-bindgen 0.2.131); kernel numerics and HDR streams are unchanged.
+
 ### Upgrading from 0.2.x
 
 0.3.0 is a breaking release: `convertToVirtual` and `WasmConversion` moved from `@gavmor/sipkit-core/kernel` to `@gavmor/sipkit-core/convert`; the signature and the result are unchanged. Import them from the new entry and call its `init` (or `initSync`) once before the first call. Every other export is where it was. `kernel/sipkit_wasm_bg.wasm` shrank from 211,436 to 107,800 bytes.

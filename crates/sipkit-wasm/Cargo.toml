@@ -1,6 +1,6 @@
 [package]
 name = "sipkit-wasm"
-version = "0.3.1"
+version = "0.4.0"
 description = "wasm-bindgen bindings for the sipkit kernel"
 edition.workspace = true
 rust-version.workspace = true
