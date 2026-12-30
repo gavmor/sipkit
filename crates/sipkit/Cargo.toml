@@ -13,7 +13,7 @@ publish.workspace = true
 # SIPmath schema (multi-lib-schema-2021-08-19.json, draft-07), test-only:
 # the compatibility claim in #14 turns on it, so it is checked with a
 # validator, not by hand.
-jsonschema = "0.28"
+jsonschema = { version = "0.68", default-features = false }
 
 [dependencies]
 # Integer-only core (HDR bit stream, seed sets, canonical byte plumbing):
@@ -32,6 +32,5 @@ sha2 = "0.11"
 # 128 bits of system randomness for stored-array coherence ids (#12):
 # an established RNG crate, per the repo's dependency rule. `wasm_js`
 # enables the browser (Web Crypto) backend on wasm32-unknown-unknown.
-# Verified against the published crate: getrandom 0.3.4's features are
-# `std` and `wasm_js` (0.2 called it `js`).
-getrandom = { version = "0.3", features = ["wasm_js"] }
+# getrandom 0.4 keeps the `wasm_js` feature name.
+getrandom = { version = "0.4", features = ["wasm_js"] }
